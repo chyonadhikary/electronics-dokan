@@ -51,7 +51,7 @@ function validatePayload_(p){
   });
   var delivery=Number(p.deliveryCharge)||0, discount=Number(p.discount)||0, total=Number(p.total);
   if(!isFinite(delivery)||delivery<0||!isFinite(discount)||discount<0||!isFinite(total)||total<0||Math.abs(subtotal+delivery-discount-total)>0.01) throw Error('Invalid order totals');
-  if(['Cash on Delivery','bKash','Nagad','Rocket'].indexOf(String(p.paymentMethod))<0) throw Error('Invalid payment method');
+  if(['Cash on Delivery','bKash','Nagad','Rocket','Bangla QR'].indexOf(String(p.paymentMethod))<0) throw Error('Invalid payment method');
 }
 function doPost(e){
   try{

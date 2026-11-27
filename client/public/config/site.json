@@ -41,7 +41,8 @@
   "paymentAccounts": {
     "bKash": "01576951669",
     "Nagad": "01576951669",
-    "Rocket": "01576951669"
+    "Rocket": "01576951669",
+    "Bangla QR": "Contact us for Bangla QR payment instructions"
   },
   "heroBanners": [
     "/images/home/hero-banner.webp",

@@ -1006,6 +1006,9 @@ del { color: #9caeb1; font: 10px var(--mono); }
 .checkout-page .form-grid { gap: 11px; }
 .payment-reference-box { display: grid; gap: 4px; margin-top: 12px; padding: 11px 13px; border: 1px solid #b9e4df; border-radius: 8px; background: #effbf9; color: #176b73; font-size: 10px; line-height: 1.55; }
 .payment-reference-box strong { font: 700 12px var(--mono); color: var(--navy); }
+.payment-reference-box-qr { grid-template-columns: auto 1fr; align-items: center; gap: 12px; }
+.payment-reference-box-qr > div { display: grid; gap: 4px; }
+.payment-reference-logo { width: 54px; height: 54px; padding: 3px; object-fit: contain; border: 1px solid #c8e5e2; border-radius: 8px; background: #fff; }
 .checkout-summary { padding: 17px; }
 .checkout-benefits { gap: 8px; padding: 13px; }
 .checkout-benefits > div { padding: 8px; }
