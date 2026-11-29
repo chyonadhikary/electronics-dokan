@@ -37,87 +37,37 @@ export type OrderPayload = {
   source: string;
 };
 
-export const ORDER_BACKEND_URL = "https://script.google.com/macros/s/AKfycbx79lq11zPrHdLI1sLKWsUvqiwrPU6-rmUZgGTp_BPNnXvXxooemTvG2_S0B937SbP7/exec";
+// Public browser endpoint for the database-free order relay. Credentials remain
+// protected by the relay server and are never included in this bundle.
+export const ORDER_RELAY_URL = "https://edrelay-cl5hisrc.manus.space/api/orders";
 
-export type OrderSubmitResult = { ok: boolean; configured: boolean; orderId?: string; opaque?: boolean };
-
-export type OrderTrackingResult = {
+export type OrderSubmitResult = {
   ok: boolean;
+  configured: boolean;
+  orderId?: string;
+  duplicate?: boolean;
   error?: string;
-  order?: {
-    orderId: string;
-    dateTime: string;
-    status: string;
-    total: number;
-    paymentMethod: string;
-    paymentStatus: string;
-    deliveryMethod: string;
-    carrier: string;
-    trackingNumber: string;
-    customerName: string;
-    itemSummary: string;
-    quantity: string;
-  };
 };
 
-export async function trackOrder(lookup: string): Promise<OrderTrackingResult> {
-  if (!ORDER_BACKEND_URL || ORDER_BACKEND_URL.includes("YOUR_GOOGLE_APPS_SCRIPT_WEB_APP_URL")) {
-    return { ok: false, error: "Order tracking is not configured yet." };
+export async function submitOrderToRelay(payload: OrderPayload): Promise<OrderSubmitResult> {
+  if (!ORDER_RELAY_URL) {
+    return { ok: false, configured: false, error: "Order relay is not configured yet." };
   }
-  const url = `${ORDER_BACKEND_URL}?action=track&orderId=${encodeURIComponent(lookup.trim())}`;
-  try {
-    const response = await fetch(url, { method: "GET", headers: { Accept: "application/json" } });
-    return (await response.json()) as OrderTrackingResult;
-  } catch {
-    return { ok: false, error: "We could not reach the order service. Please try again." };
-  }
-}
-
-export async function submitOrderToAppsScript(payload: OrderPayload): Promise<OrderSubmitResult> {
-  if (!ORDER_BACKEND_URL || ORDER_BACKEND_URL.includes("YOUR_GOOGLE_APPS_SCRIPT_WEB_APP_URL")) {
-    return { ok: false, configured: false };
-  }
-
-  const body = JSON.stringify(payload);
-  const submitOpaque = async (): Promise<OrderSubmitResult> => {
-    // Apps Script may follow a redirect that the browser cannot expose to
-    // JavaScript. Send the idempotent request, but never claim that Sheets
-    // accepted it without a verifiable JSON response.
-    try {
-      await fetch(ORDER_BACKEND_URL, {
-        method: "POST",
-        mode: "no-cors",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body,
-        keepalive: true,
-      });
-    } catch {
-      // The checkout will still offer the customer a WhatsApp draft.
-    }
-    return { ok: false, configured: true, opaque: true };
-  };
 
   try {
-    const response = await fetch(ORDER_BACKEND_URL, {
+    const response = await fetch(ORDER_RELAY_URL, {
       method: "POST",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body,
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(payload),
       keepalive: true,
     });
-    if (!response.ok) throw new Error("Order service rejected the request");
-
-    // Read as text first: a successful Apps Script redirect can occasionally
-    // return an HTML wrapper instead of exposing the JSON response to fetch.
-    const raw = await response.text();
-    try {
-      const result = JSON.parse(raw) as { ok?: boolean; orderId?: string };
-      if (!result.ok) throw new Error("Order service did not accept the request");
-      return { ok: true, configured: true, orderId: result.orderId };
-    } catch (parseError) {
-      if (parseError instanceof Error && parseError.message === "Order service did not accept the request") throw parseError;
-      return submitOpaque();
-    }
+    const result = (await response.json()) as OrderSubmitResult;
+    if (!response.ok || !result.ok) return { ...result, ok: false, configured: true };
+    return { ...result, ok: true, configured: true };
   } catch {
-    return submitOpaque();
+    return { ok: false, configured: true, error: "Order relay could not be reached." };
   }
 }
+
+// There is intentionally no browser order-history lookup. Order status is
+// confirmed through the WhatsApp conversation and the courier's official portal.

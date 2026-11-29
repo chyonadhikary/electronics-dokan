@@ -56,7 +56,7 @@ The Vite output is static and can be served by GitHub Pages or another static ho
 
 ## Order flow
 
-The checkout calculates subtotal, location-aware delivery and total in the browser, validates the guest form, then opens a URL-encoded WhatsApp message addressed to the number in `site.json`. The cart is written to browser localStorage; checkout order details are submitted to the configured Apps Script order receiver and handed off to WhatsApp.
+The checkout calculates subtotal, location-aware delivery and total in the browser, validates the guest form, submits the complete order payload over HTTPS to the managed Telegram relay, and opens a URL-encoded WhatsApp message addressed to the number in `site.json`. The cart is written to browser localStorage; the website does not keep a permanent order database or order-history lookup.
 
 ## Complete catalogue and variant data
 
