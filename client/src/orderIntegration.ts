@@ -37,37 +37,111 @@ export type OrderPayload = {
   source: string;
 };
 
-// Public browser endpoint for the database-free order relay. Credentials remain
-// protected by the relay server and are never included in this bundle.
-export const ORDER_RELAY_URL = "https://edrelay-cl5hisrc.manus.space/api/orders";
+export type CheckoutIdentity = { orderNumber: string; idempotencyKey: string };
+
+const CHECKOUT_IDENTITY_STORAGE_KEY = "electronics-dokan:checkout-identity";
+
+function generateCheckoutUuid(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export function getCheckoutIdentity(): CheckoutIdentity {
+  try {
+    const saved = sessionStorage.getItem(CHECKOUT_IDENTITY_STORAGE_KEY);
+    if (saved) {
+      const parsed = JSON.parse(saved) as Partial<CheckoutIdentity>;
+      if (typeof parsed.orderNumber === "string"
+        && /^ED-\d{8}-[A-F0-9]{16}$/.test(parsed.orderNumber)
+        && typeof parsed.idempotencyKey === "string"
+        && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(parsed.idempotencyKey)) {
+        return { orderNumber: parsed.orderNumber, idempotencyKey: parsed.idempotencyKey };
+      }
+    }
+  } catch {
+    // Session storage can be unavailable in restrictive browser modes; the in-memory identity still works.
+  }
+
+  const date = new Date();
+  const ymd = `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, "0")}${String(date.getDate()).padStart(2, "0")}`;
+  const suffix = Array.from(crypto.getRandomValues(new Uint8Array(8)), (byte) => byte.toString(16).padStart(2, "0")).join("").toUpperCase();
+  const identity = { orderNumber: `ED-${ymd}-${suffix}`, idempotencyKey: generateCheckoutUuid() };
+  try {
+    sessionStorage.setItem(CHECKOUT_IDENTITY_STORAGE_KEY, JSON.stringify(identity));
+  } catch {
+    // The caller retains this identity in component state for in-page retries.
+  }
+  return identity;
+}
+
+export function clearCheckoutIdentity(): void {
+  try {
+    sessionStorage.removeItem(CHECKOUT_IDENTITY_STORAGE_KEY);
+  } catch {
+    // Ignore unavailable session storage after a completed order.
+  }
+}
+
+export type CustomerTrackingOrder = {
+  orderNumber: string;
+  trackingCode: string;
+  items: OrderItemPayload[];
+  subtotal: number;
+  deliveryCharge: number;
+  discount: number;
+  total: number;
+  orderStatus: string;
+  courierStatus: string;
+  courier: string;
+  courierTrackingNumber: string;
+  courierTrackingUrl: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export const ORDER_SERVICE_ORIGIN = "https://edorders-a4wubss8.manus.space";
+export const ORDER_RELAY_URL = `${ORDER_SERVICE_ORIGIN}/api/orders`;
 
 export type OrderSubmitResult = {
   ok: boolean;
   configured: boolean;
   orderId?: string;
+  trackingCode?: string;
   duplicate?: boolean;
+  notificationPending?: boolean;
   error?: string;
+  statusCode?: number;
 };
 
-export async function submitOrderToRelay(payload: OrderPayload): Promise<OrderSubmitResult> {
-  if (!ORDER_RELAY_URL) {
-    return { ok: false, configured: false, error: "Order relay is not configured yet." };
-  }
-
+export async function submitOrderToRelay(payload: OrderPayload, idempotencyKey: string): Promise<OrderSubmitResult> {
   try {
     const response = await fetch(ORDER_RELAY_URL, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      headers: { "Content-Type": "application/json", Accept: "application/json", "X-ED-Request": idempotencyKey },
       body: JSON.stringify(payload),
       keepalive: true,
     });
     const result = (await response.json()) as OrderSubmitResult;
-    if (!response.ok || !result.ok) return { ...result, ok: false, configured: true };
-    return { ...result, ok: true, configured: true };
+    if (!response.ok || !result.ok) return { ...result, ok: false, configured: true, statusCode: response.status };
+    return { ...result, ok: true, configured: true, statusCode: response.status };
   } catch {
-    return { ok: false, configured: true, error: "Order relay could not be reached." };
+    return { ok: false, configured: true, error: "Order service could not be reached." };
   }
 }
 
-// There is intentionally no browser order-history lookup. Order status is
-// confirmed through the WhatsApp conversation and the courier's official portal.
+export async function lookupOrderTracking(trackingCode: string, phone: string): Promise<CustomerTrackingOrder> {
+  const response = await fetch(`${ORDER_SERVICE_ORIGIN}/api/orders/track`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ trackingCode, phone }),
+  });
+  const result = (await response.json()) as { order?: CustomerTrackingOrder; error?: string };
+  if (!response.ok || !result.order) {
+    throw new Error(result.error || "We could not find an order matching those details.");
+  }
+  return result.order;
+}

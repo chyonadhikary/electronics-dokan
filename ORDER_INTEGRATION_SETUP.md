@@ -1,76 +1,81 @@
-# Electronics Dokan Order Relay
+# Electronics Dokan order management integration
 
 ## Architecture
 
-The customer-facing storefront remains a static GitHub Pages site. Checkout performs two coordinated handoffs:
-
-1. The browser sends the structured order payload over HTTPS to the managed relay.
-2. The relay validates the customer, address, products, payment fields and totals, then forwards the complete order to the protected Telegram bot.
-3. The browser opens a URL-encoded WhatsApp draft containing the same complete order details.
+The storefront remains a static GitHub Pages site. Checkout now submits the existing structured order payload over HTTPS to the Electronics Dokan Orders app. The server validates it, writes the order and audit event to MySQL, then sends a Telegram notification. If Telegram delivery fails, the saved order remains visible in the admin dashboard and can be retried. The customer is also given a WhatsApp handoff as before.
 
 ```text
 Customer
    ↓
-GitHub Pages storefront
-   ├── HTTPS JSON POST
-   │      ↓
-   │   Managed order relay
-   │      ├── validates payload and totals
-   │      ├── keeps only short-lived in-memory rate/idempotency data
-   │      └── sends the full order to Telegram
-   └── opens complete WhatsApp draft
+GitHub Pages storefront (electronicsdokan.com)
+   ├── POST /api/orders ──→ Orders app
+   │                         ├── validate + deduplicate
+   │                         ├── persist order + audit event in MySQL
+   │                         └── send server-side Telegram notification
+   ├── POST /api/orders/track (tracking code + checkout phone)
+   └── open WhatsApp draft
+
+Owner → Orders app /admin → Manus OAuth + owner allowlist → order operations
 ```
 
-The relay does not create an order archive, customer account, spreadsheet row, database record or filesystem order file. The existing external historical records are not modified by this repository change.
+## Published Orders app
 
-## Relay project
-
-The relay is the separate managed project **Electronics Dokan Order Relay**. Its production origin is:
+The managed app origin is:
 
 ```text
-https://edrelay-cl5hisrc.manus.space
+https://edorders-a4wubss8.manus.space
 ```
 
-The storefront calls:
+Useful routes:
 
-```text
-https://edrelay-cl5hisrc.manus.space/api/orders
-```
+| Path | Purpose |
+|---|---|
+| `/admin` | Owner-only order dashboard and shipment/status updates |
+| `/track` | Customer lookup page (the main storefront also has `/tracking`) |
+| `/api/health` | Unauthenticated health response |
+| `/api/orders` | Storefront checkout submission |
+| `/api/orders/track` | Customer-safe tracking lookup |
+| `/api/admin/*` | Owner-authorized list, detail, update and Telegram retry APIs |
 
-The health endpoint is:
+The storefront calls `https://edorders-a4wubss8.manus.space/api/orders` and `https://edorders-a4wubss8.manus.space/api/orders/track`. The Orders app's page visibility is owner/private; its `/api/*` routes are handled by the application. The customer tracking workflow is embedded on the public storefront, so customers do not need to visit the admin app.
 
-```text
-https://edrelay-cl5hisrc.manus.space/_app/health
-```
+## Data and security boundaries
 
-`GET /_app/health` must return a safe JSON response such as `storage: "none"` and must never return credentials. `POST /api/orders` is the only order endpoint.
+The database retains customer contact details, delivery address, items/variants, quantities, amounts, coupon, courier, payment method/reference fields, transaction identifier, customer note, source, order/courier statuses, courier waybill/link, Telegram delivery state and an audit history. Private order APIs require Manus OAuth and the configured owner email allowlist. Admin responses are marked `private, no-store`.
 
-## Protected relay configuration
+The browser may know the public Orders app origin; it must never receive the Telegram bot token or destination chat ID. The server allows order submissions only from `https://electronicsdokan.com` and `https://www.electronicsdokan.com`. Customer lookup requires the random tracking code issued at checkout and the order's checkout phone number, is rate-limited, and returns only customer-safe order/status/shipment details (not a full address, phone, email, payment credentials, or internal notes).
 
-The following values belong only in the managed server secret store:
+The checkout continues to prepare the existing WhatsApp message. The store's Privacy page discloses what checkout data is stored and forwarded to Telegram, how it is used for fulfilment and tracking, and that WhatsApp has separate privacy practices.
+
+## Protected configuration
+
+These values are held only in the managed server secret store:
 
 | Variable | Purpose |
 |---|---|
-| `TELEGRAM_BOT_TOKEN` | Bot credential used by the server to call Telegram |
-| `TELEGRAM_CHAT_ID` | Destination chat for order notifications |
-| `ALLOWED_ORIGINS` | Comma-separated storefront origins; production includes `https://electronicsdokan.com` and `https://www.electronicsdokan.com` |
+| `TELEGRAM_BOT_TOKEN` | Server credential for Telegram Bot API calls |
+| `TELEGRAM_CHAT_ID` | Destination chat/group for order notifications |
+| `OWNER_EMAIL` | The one authorized order administrator |
 
-Never put the bot token or chat ID in React source, public assets, Git history, browser storage, logs or customer messages. The public relay URL is not a credential.
+Never put the bot token, chat ID or owner email in React source, public assets, browser storage, logs, URLs, or customer messages. The public app origin is not a credential.
 
 ## Files and responsibilities
 
 | File | Purpose |
 |---|---|
-| `client/src/orderIntegration.ts` | Browser-safe relay client and public endpoint constant |
-| `client/src/App.tsx` | Checkout payload, Telegram relay submission, complete WhatsApp handoff and privacy/tracking copy |
-| `client/public/config/site.json` | Storefront details, courier links and payment display configuration |
-| `edrelay/server.ts` | Server-side validation, rate limiting, in-memory idempotency and Telegram delivery |
+| `client/src/orderIntegration.ts` | Browser-safe order submission and tracking clients; public app origin |
+| `client/src/OrderTrackingPage.tsx` | Storefront tracking form, safe result view, WhatsApp and courier links |
+| `client/src/orderTracking.css` | Responsive tracking form/result styles |
+| `client/src/App.tsx` | Existing checkout payload and handoff, routing, confirmation and Privacy copy |
+| `client/public/config/site.json` | Store details, courier links and payment display configuration |
 
-## Payload coverage
+## Payload and idempotency
 
-The checkout sends the customer name, primary and alternative contact values, email, full address, division, district, upazila, area, post office, post code, every product and variant, SKU, quantity, unit price, line subtotal, coupon, discount, delivery charge, subtotal, total, courier, payment method, payment account reference, payment mobile, transaction ID, customer note and storefront origin.
+The existing payload shape is preserved: customer name, phone and alternative contact, optional email, full address and sub-locations, every product/variant, SKU, quantity, unit price and line subtotal, coupon, discount, delivery charge, subtotal, total, courier, payment method/account reference, payment mobile, transaction ID, customer note, storefront origin and client request ID.
 
-The relay validates required text, supported payment methods, numeric values, line subtotals and total arithmetic. It creates a short-lived order reference only for the Telegram message and suppresses repeated submissions with the same client request ID for 24 hours in process memory. It does not use that reference to build a permanent order-history service.
+The client request ID remains the human-readable order reference. Separately, the storefront creates a cryptographically random UUID, retains it in the current browser tab for retries, and sends it in the `X-ED-Request` header. The server uses that header as the unique idempotency key; a repeated key with different order details is rejected rather than attached to an unrelated order. Older callers without the header remain accepted using their client request ID as a compatibility fallback. The server creates a separate random tracking code. A single transaction writes the new order and its initial audit event. Telegram credentials are used only server-side.
+
+The WhatsApp draft is prepared in a new tab opened synchronously with the checkout action, then navigated to the final message after the order request completes. If the browser blocks that tab, checkout shows an explicit WhatsApp link instead.
 
 ## Safe verification
 
@@ -81,24 +86,20 @@ pnpm check
 pnpm build
 ```
 
-Verify the relay health endpoint without sending an order:
+Check the published service without sending an order:
 
 ```bash
-curl -i https://edrelay-cl5hisrc.manus.space/_app/health
+curl -i https://edorders-a4wubss8.manus.space/api/health
 ```
 
-Do not send a real customer or test order to Telegram unless the owner explicitly approves that test. A successful health response confirms the relay process and configuration response only; it does not represent an order delivery test.
+An unknown tracking-code lookup may be used to verify a safe `404` response. Do not send a real customer or fake/test order to the configured Telegram chat unless the owner explicitly approves that test. Health, CORS and unknown-code checks do not represent a successful order or Telegram delivery.
 
 ## Troubleshooting
 
 | Symptom | Likely cause | Action |
 |---|---|---|
-| WhatsApp opens but Telegram delivery is not confirmed | Relay is unreachable, blocked by the public gateway, or Telegram rejected the message | Send the WhatsApp draft, then inspect the managed relay deployment and protected variables |
-| Browser reports a CORS error | The storefront origin is missing from `ALLOWED_ORIGINS` | Add the exact HTTPS origin in the relay environment and redeploy |
-| Relay returns `Order totals do not match item data` | A stale or altered browser payload was rejected | Refresh the storefront and submit again |
-| Repeated click returns the same order reference | The same `clientRequestId` was submitted within the 24-hour idempotency window | This is expected duplicate protection |
-| Old order-history wording appears | A stale GitHub Pages build or browser cache is being served | Wait for the Pages workflow and hard refresh |
-
-## Security boundary
-
-The browser is allowed to know the public relay URL and the customer-facing WhatsApp number. It must never know the Telegram token or destination chat ID. The relay is intentionally not a permanent order-management system; fulfilment communication happens through Telegram and WhatsApp, while shipment details are checked through the selected courier's official portal.
+| Checkout says the order service could not be reached | Published app is unavailable or browser network request failed | Check `/api/health`, storefront origin and the published app status; submit the WhatsApp draft as fallback |
+| Browser reports a CORS error | Request origin is not one of the exact allowed storefront origins | Confirm whether the site is using `electronicsdokan.com` or `www.electronicsdokan.com` and adjust the app allowlist intentionally |
+| Order is saved but Telegram notification is pending | Telegram rejected the message or is unavailable | Open the order dashboard and use the Telegram retry action |
+| Tracking cannot find an order | Tracking code or checkout phone does not match | Re-enter the issued tracking code and the phone number used for checkout |
+| The storefront still shows older tracking/privacy content | GitHub Pages has not finished deploying or a browser is showing cached assets | Check the Pages workflow and hard-refresh after deployment |
