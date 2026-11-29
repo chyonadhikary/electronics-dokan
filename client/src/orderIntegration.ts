@@ -1,7 +1,9 @@
 export type OrderItemPayload = {
   productName: string;
   productId: string;
+  variantId?: string;
   sku: string;
+  priceUnit?: "per_piece" | "per_2_pieces";
   quantity: number;
   unitPrice: number;
   subtotal: number;
@@ -105,6 +107,24 @@ export type CustomerTrackingOrder = {
 
 export const ORDER_SERVICE_ORIGIN = "https://edorders-a4wubss8.manus.space";
 export const ORDER_RELAY_URL = `${ORDER_SERVICE_ORIGIN}/api/orders`;
+export const LIVE_INVENTORY_URL = `${ORDER_SERVICE_ORIGIN}/api/catalog/inventory`;
+
+export type LiveInventoryItem = {
+  productId: string;
+  variantId: string;
+  sku: string;
+  unitPrice: number;
+  currency: string;
+  priceUnit: "per_piece" | "per_2_pieces";
+  stockQuantity: number | null;
+};
+
+export async function fetchLiveInventory(): Promise<LiveInventoryItem[]> {
+  const response = await fetch(LIVE_INVENTORY_URL, { headers: { Accept: "application/json" }, cache: "no-store" });
+  const result = await response.json() as { items?: LiveInventoryItem[]; error?: string };
+  if (!response.ok || !Array.isArray(result.items)) throw new Error(result.error || "Live prices and stock could not be loaded.");
+  return result.items;
+}
 
 export type OrderSubmitResult = {
   ok: boolean;
@@ -114,6 +134,7 @@ export type OrderSubmitResult = {
   duplicate?: boolean;
   notificationPending?: boolean;
   error?: string;
+  code?: string;
   statusCode?: number;
 };
 

@@ -12,6 +12,7 @@ GitHub Pages storefront (electronicsdokan.com)
    │                         ├── validate + deduplicate
    │                         ├── persist order + audit event in MySQL
    │                         └── send server-side Telegram notification
+   ├── GET /api/catalog/inventory (live prices + stock; storefront-origin CORS)
    ├── POST /api/orders/track (tracking code + checkout phone)
    └── open WhatsApp draft
 
@@ -35,15 +36,16 @@ Useful routes:
 | `/api/health` | Unauthenticated health response |
 | `/api/orders` | Storefront checkout submission |
 | `/api/orders/track` | Customer-safe tracking lookup |
-| `/api/admin/*` | Owner-authorized list, detail, update and Telegram retry APIs |
+| `/api/admin/*` | Owner-authorized order and inventory reads/updates, Telegram retry APIs |
+| `/api/catalog/inventory` | Public read-only product/variant prices and stock, limited by storefront-origin CORS |
 
 The storefront calls `https://edorders-a4wubss8.manus.space/api/orders` and `https://edorders-a4wubss8.manus.space/api/orders/track`. The Orders app's page visibility is owner/private; its `/api/*` routes are handled by the application. The customer tracking workflow is embedded on the public storefront, so customers do not need to visit the admin app.
 
 ## Data and security boundaries
 
-The database retains customer contact details, delivery address, items/variants, quantities, amounts, coupon, courier, payment method/reference fields, transaction identifier, customer note, source, order/courier statuses, courier waybill/link, Telegram delivery state and an audit history. Private order APIs require Manus OAuth and the configured owner email allowlist. Admin responses are marked `private, no-store`.
+The database retains customer contact details, delivery address, items/variants, quantities, amounts, coupon, courier, payment method/reference fields, transaction identifier, customer note, source, order/courier statuses, courier waybill/link, Telegram delivery state and an audit history. Private order APIs require Manus OAuth and exactly one email matching `OWNER_EMAIL`; no other email address is admitted. Admin responses are marked `private, no-store`.
 
-The browser may know the public Orders app origin; it must never receive the Telegram bot token or destination chat ID. The server allows order submissions only from `https://electronicsdokan.com` and `https://www.electronicsdokan.com`. Customer lookup requires the random tracking code issued at checkout and the order's checkout phone number, is rate-limited, and returns only customer-safe order/status/shipment details (not a full address, phone, email, payment credentials, or internal notes).
+The browser may know the public Orders app origin; it must never receive the Telegram bot token or destination chat ID. The storefront overlays every price/variant with the live catalog, periodically refreshes it and disables checkout when live catalog data is unavailable. Cart quantity and checkout are revalidated against live stock, and the server still makes the authoritative locked price/stock decision. The server allows order submissions only from `https://electronicsdokan.com` and `https://www.electronicsdokan.com`. Customer lookup requires the random tracking code issued at checkout and the order's checkout phone number, is rate-limited, and returns only customer-safe order/status/shipment details (not a full address, phone, email, payment credentials, or internal notes).
 
 The checkout continues to prepare the existing WhatsApp message. The store's Privacy page discloses what checkout data is stored and forwarded to Telegram, how it is used for fulfilment and tracking, and that WhatsApp has separate privacy practices.
 
@@ -54,10 +56,10 @@ These values are held only in the managed server secret store:
 | Variable | Purpose |
 |---|---|
 | `TELEGRAM_BOT_TOKEN` | Server credential for Telegram Bot API calls |
-| `TELEGRAM_CHAT_ID` | Destination chat/group for order notifications |
-| `OWNER_EMAIL` | The one authorized order administrator |
+| `TELEGRAM_CHAT_ID` | Destination chat/group ID for order notifications |
+| `OWNER_EMAIL` | The sole authorized order administrator |
 
-Never put the bot token, chat ID or owner email in React source, public assets, browser storage, logs, URLs, or customer messages. The public app origin is not a credential.
+Never put the bot token, chat ID or administrator email in React source, public assets, browser storage, logs, URLs, or customer messages. The public app origin is not a credential.
 
 ## Files and responsibilities
 
@@ -103,3 +105,14 @@ An unknown tracking-code lookup may be used to verify a safe `404` response. Do 
 | Order is saved but Telegram notification is pending | Telegram rejected the message or is unavailable | Open the order dashboard and use the Telegram retry action |
 | Tracking cannot find an order | Tracking code or checkout phone does not match | Re-enter the issued tracking code and the phone number used for checkout |
 | The storefront still shows older tracking/privacy content | GitHub Pages has not finished deploying or a browser is showing cached assets | Check the Pages workflow and hard-refresh after deployment |
+
+
+## Live inventory and opening stock
+
+The owner dashboard exposes a searchable, paginated inventory editor for products and selectable variants. Prices are whole-number BDT amounts. Stock is entered in physical pieces; a `per_2_pieces` variant consumes two physical pieces per ordered unit. A blank stock field means the real opening count has not been entered; zero is an explicit out-of-stock count. Catalogue seed rows initialize missing products only and never replace existing prices or stock. The store must not go live with purchasable stock until the owner enters actual opening counts; do not infer inventory from static catalogue availability text.
+
+Successful order acceptance verifies database prices and available stock in a transaction, saves the authoritative order-time snapshot, decrements inventory once, and records audit events. Rejected or idempotent duplicate submissions do not consume stock again. The storefront footer has a tracking shortcut; customer tracking shows the saved courier, status, waybill and customer-safe direct tracking URL when available.
+
+The order detail drawer includes print-only shipping-label and invoice layouts. Print output includes saved address, customer contact, order/waybill, item prices and quantities, totals and payment reference as applicable, while hiding dashboard chrome.
+
+The managed MySQL database is shared by development and production. The additive inventory migration and insert-only catalogue seed are deliberate one-time writes; do not use fake orders or test Telegram messages during validation.

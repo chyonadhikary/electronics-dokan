@@ -42,7 +42,7 @@ import { FormEvent, ReactNode, useEffect, useMemo, useRef, useState } from "reac
 import { toast, Toaster } from "sonner";
 import { ESPLoader, Transport } from "esptool-js";
 import "./index.css";
-import { clearCheckoutIdentity, getCheckoutIdentity, submitOrderToRelay, type OrderPayload } from "./orderIntegration";
+import { clearCheckoutIdentity, fetchLiveInventory, getCheckoutIdentity, submitOrderToRelay, type LiveInventoryItem, type OrderPayload } from "./orderIntegration";
 import { OrderTrackingPage } from "./OrderTrackingPage";
 import { ImageSearchModal } from "./ImageSearchModal";
 
@@ -54,6 +54,7 @@ type Variant = {
   priceUnit: "per_piece" | "per_2_pieces";
   stockQuantity: number;
   stockQuantityKnown?: boolean;
+  sku?: string;
   availability: string;
   image: string;
   source_order: number;
@@ -81,6 +82,8 @@ type Product = {
   brand: string;
   availability?: string;
   stockStatus?: string;
+  stockQuantity?: number | null;
+  stockQuantityKnown?: boolean;
   preOrder?: string;
   sourceUrl?: string;
   image?: string;
@@ -206,6 +209,84 @@ const isBackInStockProduct = (product: Product) => Boolean(product.backInStock);
 const isSeasonalProduct = (product: Product) => /season|festival|gift|light|led|decor|christmas|eid/i.test(`${product.name} ${product.nameBn || ""} ${(product.keywords || []).join(" ")}`);
 const productSearchText = (product: Product) => [product.name, product.nameBn, product.id, product.slug, product.sku, product.category, product.sourceCategory, product.brand, product.shortDescription, product.shortDescriptionBn, product.description, product.descriptionBn, product.attention, product.attentionBn, ...(product.applications || []), ...(product.applicationsBn || []), ...(product.keywords || []), ...(product.tags || []), ...(product.projects || []).flatMap((project) => [project.title, project.url]), ...(product.variants || []).flatMap((variant) => [variant.displayName, variant.productFamily, variant.resistance, variant.capacitance, variant.voltage, variant.powerRating, variant.tolerance, variant.marking])].filter(Boolean).join(" ").toLocaleLowerCase();
 
+type LiveCatalogResult = { products: Product[]; complete: boolean };
+
+function mergeLiveInventory(catalog: Product[], records: LiveInventoryItem[]): LiveCatalogResult {
+  const byKey = new Map(records.map((item) => [`${item.productId}::${item.variantId}`, item]));
+  let complete = true;
+  const products = catalog.map((product) => {
+    if (product.variants?.length) {
+      const variants = product.variants.map((variant) => {
+        const live = byKey.get(`${product.id}::${variant.variantId}`);
+        if (!live) complete = false;
+        return {
+          ...variant,
+          price: live?.unitPrice ?? variant.price,
+          priceUnit: live?.priceUnit ?? variant.priceUnit,
+          sku: live?.sku ?? variant.sku ?? variant.variantId,
+          stockQuantity: live?.stockQuantity ?? 0,
+          stockQuantityKnown: Boolean(live && live.stockQuantity !== null),
+        };
+      });
+      const available = variants.filter((variant) => variant.stockQuantityKnown && variant.stockQuantity >= (variant.priceUnit === "per_2_pieces" ? 2 : 1));
+      const allKnown = variants.every((variant) => variant.stockQuantityKnown);
+      return {
+        ...product,
+        variants,
+        price: variants.length ? Math.min(...variants.map((variant) => variant.price)) : product.price,
+        stock: available.length > 0,
+        stockStatus: available.length ? `${available.length} variant${available.length === 1 ? "" : "s"} available` : allKnown ? "Out of stock" : "Stock not set",
+      };
+    }
+    const live = byKey.get(`${product.id}::base`);
+    if (!live) complete = false;
+    const quantity = live?.stockQuantity ?? 0;
+    const known = Boolean(live && live.stockQuantity !== null);
+    const priceUnit = live?.priceUnit ?? product.priceUnit ?? "per_piece";
+    const available = known && quantity >= (priceUnit === "per_2_pieces" ? 2 : 1);
+    return {
+      ...product,
+      sku: live?.sku ?? product.sku,
+      price: live?.unitPrice ?? product.price,
+      priceUnit,
+      stockQuantity: quantity,
+      stockQuantityKnown: known,
+      stock: available,
+      stockStatus: !known ? "Stock not set" : available ? `${quantity} pcs available` : "Out of stock",
+    };
+  });
+  const expectedCount = catalog.reduce((sum, product) => sum + (product.variants?.length || 1), 0);
+  complete = complete && records.length === expectedCount;
+  return { products, complete };
+}
+
+function maxOrderQuantity(product: Product, variant?: Variant): number {
+  const known = variant ? variant.stockQuantityKnown === true : product.stockQuantityKnown === true;
+  if (!known) return 0;
+  const quantity = variant ? variant.stockQuantity : (product.stockQuantity ?? 0);
+  const unit = variant?.priceUnit ?? product.priceUnit ?? "per_piece";
+  return Math.floor(quantity / (unit === "per_2_pieces" ? 2 : 1));
+}
+
+function liveCatalogDiffers(before: Product[], after: Product[]): boolean {
+  if (before.length !== after.length) return true;
+  return before.some((oldProduct, index) => {
+    const next = after[index];
+    if (!next || oldProduct.id !== next.id || oldProduct.price !== next.price || oldProduct.sku !== next.sku || oldProduct.priceUnit !== next.priceUnit || oldProduct.stock !== next.stock || oldProduct.stockStatus !== next.stockStatus || oldProduct.stockQuantity !== next.stockQuantity || oldProduct.stockQuantityKnown !== next.stockQuantityKnown) return true;
+    return oldProduct.variants.length !== next.variants.length || oldProduct.variants.some((oldVariant, variantIndex) => {
+      const newVariant = next.variants[variantIndex];
+      return !newVariant || oldVariant.variantId !== newVariant.variantId || oldVariant.price !== newVariant.price || oldVariant.priceUnit !== newVariant.priceUnit || oldVariant.sku !== newVariant.sku || oldVariant.stockQuantity !== newVariant.stockQuantity || oldVariant.stockQuantityKnown !== newVariant.stockQuantityKnown;
+    });
+  });
+}
+
+function lineStockLabel(product: Product, variant?: Variant): string {
+  const known = variant ? variant.stockQuantityKnown === true : product.stockQuantityKnown === true;
+  if (!known) return "Stock not set";
+  const quantity = variant ? variant.stockQuantity : (product.stockQuantity ?? 0);
+  return maxOrderQuantity(product, variant) > 0 ? `${quantity} pcs available` : "Out of stock";
+}
+
 function usePath() {
   const readPath = () => {
     const redirected = new URLSearchParams(window.location.search).get("__route");
@@ -240,6 +321,8 @@ function App() {
     try { return JSON.parse(localStorage.getItem("electronics-dokan-cart") || "[]"); } catch { return []; }
   });
   const [ready, setReady] = useState(false);
+  const [inventoryReady, setInventoryReady] = useState(false);
+  const [inventoryError, setInventoryError] = useState("");
 	  const [routeLoading, setRouteLoading] = useState(true);
 	  const [cartFlight, setCartFlight] = useState<{ image: string; name: string; fromX: number; fromY: number; toX: number; toY: number; durationMs: number } | null>(null);
 	  const [imageSearchOpen, setImageSearchOpen] = useState(false);
@@ -256,28 +339,49 @@ function App() {
       fetch("/config/site.json").then((r) => r.json()),
       fetch("/data/bangladesh-locations.json").then((r) => r.json()),
       fetch(`/data/brands.json?v=${CATALOGUE_VERSION}`).then((r) => r.json()),
-    ]).then(([productData, siteData, locationData, brandData]) => {
-      setProducts(productData);
+    ]).then(async ([productData, siteData, locationData, brandData]) => {
+      const sourceProducts = productData as Product[];
+      let loadedProducts = sourceProducts;
+      try {
+        const records = await fetchLiveInventory();
+        const merged = mergeLiveInventory(sourceProducts, records);
+        if (!merged.complete) throw new Error("Live inventory is incomplete.");
+        loadedProducts = merged.products;
+        setInventoryReady(true);
+        setInventoryError("");
+      } catch {
+        setInventoryReady(false);
+        setInventoryError("Live prices and stock are temporarily unavailable. Checkout is paused until the catalog can be refreshed.");
+        toast.error("Live prices and stock are temporarily unavailable.");
+      }
+      setProducts(loadedProducts);
       setCart((current) => current.flatMap((line) => {
-        const product = productData.find((item: Product) => item.id === line.productId);
-        if (!product || !product.stock) return [];
-        const variant = product.variants?.find((item: Variant) => item.variantId === line.variantId);
-        if (!variant) return [{ ...line, qty: Math.max(1, line.qty) }];
-        if (variant.stockQuantityKnown === false) return [{ ...line, qty: Math.max(1, line.qty) }];
-        const max = variant.priceUnit === "per_2_pieces" ? Math.floor(variant.stockQuantity / 2) : variant.stockQuantity;
-        return max > 0 ? [{ ...line, qty: Math.min(Math.max(1, line.qty), max) }] : [];
+        const product = loadedProducts.find((item) => item.id === line.productId);
+        if (!product) return [];
+        const variant = product.variants?.find((item) => item.variantId === line.variantId);
+        const max = maxOrderQuantity(product, variant);
+        return max > 0 ? [{ ...line, qty: Math.min(Math.max(1, line.qty), max) }] : [{ ...line, qty: Math.max(1, line.qty) }];
       }));
       setSite(siteData);
       setLocations(locationData);
       setBrands(brandData);
       setReady(true);
     }).catch(() => {
+      setInventoryReady(false);
+      setInventoryError("Live prices and stock are temporarily unavailable. Checkout is paused until the catalog can be refreshed.");
       toast.error("Catalog could not be loaded. Please refresh the page.");
       setReady(true);
     });
   }, []);
 
   useEffect(() => { localStorage.setItem("electronics-dokan-cart", JSON.stringify(cart)); }, [cart]);
+  useEffect(() => {
+    if (!ready || !products.length) return;
+    const refresh = () => { void refreshInventory(); };
+    window.addEventListener("focus", refresh);
+    const timer = window.setInterval(refresh, 60_000);
+    return () => { window.removeEventListener("focus", refresh); window.clearInterval(timer); };
+  }, [ready, products, cart]);
   useEffect(() => { localStorage.setItem("electronics-dokan-language", language); document.documentElement.lang = language === "bn" ? "bn" : "en"; }, [language]);
   useEffect(() => {
     const title = path.startsWith("/product/") ? `${slugToTitle(path.split("/")[2] || "Product")} · ${site.storeName}` : `${site.storeName} · ${site.tagline}`;
@@ -331,23 +435,60 @@ function App() {
     schema.textContent = JSON.stringify({ "@context": "https://schema.org", "@graph": graph });
   }, [path, products, site, language]);
 
+  const refreshInventory = async (): Promise<{ ok: boolean; changed: boolean }> => {
+    try {
+      const records = await fetchLiveInventory();
+      const merged = mergeLiveInventory(products, records);
+      if (!merged.complete) throw new Error("The live catalog is incomplete.");
+      const cartChanged = cart.some((line) => {
+        const before = products.find((item) => item.id === line.productId);
+        const after = merged.products.find((item) => item.id === line.productId);
+        if (!before || !after) return true;
+        const oldVariant = before.variants.find((item) => item.variantId === line.variantId);
+        const newVariant = after.variants.find((item) => item.variantId === line.variantId);
+        if (line.variantId && (!oldVariant || !newVariant)) return true;
+        const oldPrice = oldVariant?.price ?? before.price;
+        const newPrice = newVariant?.price ?? after.price;
+        const oldStock = oldVariant?.stockQuantity ?? before.stockQuantity;
+        const newStock = newVariant?.stockQuantity ?? after.stockQuantity;
+        const oldKnown = oldVariant ? oldVariant.stockQuantityKnown : before.stockQuantityKnown;
+        const newKnown = newVariant ? newVariant.stockQuantityKnown : after.stockQuantityKnown;
+        return oldPrice !== newPrice || oldStock !== newStock || oldKnown !== newKnown;
+      });
+      if (liveCatalogDiffers(products, merged.products)) setProducts(merged.products);
+      setInventoryReady(true);
+      setInventoryError("");
+      return { ok: true, changed: cartChanged };
+    } catch {
+      setInventoryReady(false);
+      setInventoryError("Live prices and stock are temporarily unavailable. Checkout is paused until the catalog can be refreshed.");
+      return { ok: false, changed: false };
+    }
+  };
+
   const cartCount = cart.reduce((sum, line) => {
     const product = products.find((item) => item.id === line.productId);
     const variant = product?.variants?.find((item) => item.variantId === line.variantId);
-    return product?.stock && (!variant || variant.stockQuantityKnown === false || variant.stockQuantity > 0) ? sum + line.qty : sum;
+    return product && maxOrderQuantity(product, variant) > 0 ? sum + line.qty : sum;
   }, 0);
   const addToCart = (productId: string, qty = 1, variantId?: string, source?: HTMLElement) => {
     const product = products.find((item) => item.id === productId);
     const variant = product?.variants?.find((item) => item.variantId === variantId);
+    if (!inventoryReady) { toast.error("Live prices and stock are unavailable. Please refresh and try again."); return; }
+    if (!product || maxOrderQuantity(product, variant) < 1) { toast.error("This product is out of stock or its stock count has not been set."); return; }
     const key = `${productId}::${variantId || "base"}`;
+    const existingQuantity = cart.find((line) => `${line.productId}::${line.variantId || "base"}` === key)?.qty ?? 0;
+    const max = maxOrderQuantity(product, variant);
+    const allowedQty = Math.min(qty, Math.max(0, max - existingQuantity));
+    if (allowedQty < qty) toast.error(`Only ${max} order unit${max === 1 ? " is" : "s are"} available.`);
+    if (allowedQty <= 0) return;
     setCart((current) => {
       const existing = current.find((line) => `${line.productId}::${line.variantId || "base"}` === key);
-      const max = variant ? (variant.stockQuantityKnown === false ? 999 : variant.priceUnit === "per_2_pieces" ? Math.floor(variant.stockQuantity / 2) : variant.stockQuantity) : 999;
-      if (existing) return current.map((line) => `${line.productId}::${line.variantId || "base"}` === key ? { ...line, qty: Math.min(max, line.qty + qty) } : line);
-      return [...current, { productId, variantId, qty: Math.min(max, qty) }];
+      if (existing) return current.map((line) => `${line.productId}::${line.variantId || "base"}` === key ? { ...line, qty: Math.min(max, line.qty + allowedQty) } : line);
+      return [...current, { productId, variantId, qty: Math.min(max, allowedQty) }];
     });
     const animationSource = source || (document.activeElement instanceof HTMLElement ? document.activeElement : undefined);
-    if (product && animationSource) {
+    if (animationSource) {
       const sourceRect = animationSource.getBoundingClientRect();
       const target = document.querySelector(".cart-button") as HTMLElement | null;
       const targetRect = target?.getBoundingClientRect();
@@ -358,9 +499,19 @@ function App() {
       setCartFlight({ image: imageFor(product, variantId), name: localizedProductName(product), fromX: sourceRect.left + sourceRect.width / 2, fromY: sourceRect.top + sourceRect.height / 2, toX, toY, durationMs });
       window.setTimeout(() => setCartFlight(null), durationMs + 80);
     }
-    toast.success(`${product ? localizedProductName(product) : "Item"}${variant ? ` — ${variant.displayName}` : ""} added to cart`);
+    toast.success(`${localizedProductName(product)}${variant ? ` — ${variant.displayName}` : ""} added to cart`);
   };
-  const updateQty = (productId: string, qty: number, variantId?: string) => setCart((current) => qty <= 0 ? current.filter((line) => !(line.productId === productId && line.variantId === variantId)) : current.map((line) => line.productId === productId && line.variantId === variantId ? { ...line, qty } : line));
+  const updateQty = (productId: string, qty: number, variantId?: string) => {
+    if (qty > 0) {
+      if (!inventoryReady) { toast.error("Live stock is unavailable. Please refresh and try again."); return; }
+      const product = products.find((item) => item.id === productId);
+      const variant = product?.variants.find((item) => item.variantId === variantId);
+      const max = product ? maxOrderQuantity(product, variant) : 0;
+      if (max < 1) { toast.error("This product is out of stock."); return; }
+      if (qty > max) { toast.error(`Only ${max} order unit${max === 1 ? " is" : "s are"} available.`); qty = max; }
+    }
+    setCart((current) => qty <= 0 ? current.filter((line) => !(line.productId === productId && line.variantId === variantId)) : current.map((line) => line.productId === productId && line.variantId === variantId ? { ...line, qty } : line));
+  };
   const removeFromCart = (productId: string, variantId?: string) => setCart((current) => current.filter((line) => !(line.productId === productId && line.variantId === variantId)));
   const clearCart = () => setCart([]);
 
@@ -377,8 +528,8 @@ function App() {
 	    if (["/pre-order", "/blog", "/corporate"].includes(path)) return <ResourcePage path={path} navigate={navigate} />;
     if (path.startsWith("/products")) return <ProductsPage products={products} navigate={navigate} addToCart={addToCart} />;
     if (path.startsWith("/product/")) return <ProductPage products={products} navigate={navigate} addToCart={addToCart} />;
-    if (path === "/cart") return <CartPage products={products} cart={cart} site={site} navigate={navigate} updateQty={updateQty} removeFromCart={removeFromCart} />;
-    if (path === "/checkout") return <CheckoutPage products={products} cart={cart} site={site} locations={locations} navigate={navigate} clearCart={clearCart} />;
+    if (path === "/cart") return <CartPage products={products} cart={cart} site={site} navigate={navigate} updateQty={updateQty} removeFromCart={removeFromCart} inventoryReady={inventoryReady} />;
+    if (path === "/checkout") return <CheckoutPage products={products} cart={cart} site={site} locations={locations} navigate={navigate} clearCart={clearCart} inventoryReady={inventoryReady} refreshInventory={refreshInventory} />;
     if (["/shipping", "/returns", "/privacy", "/terms", "/contact"].includes(path)) return <InfoPage path={path} site={site} navigate={navigate} />;
     return <NotFoundPage navigate={navigate} />;
   };
@@ -388,7 +539,7 @@ function App() {
     {(routeLoading || !ready) && <SitePreloader site={site} />}
 	    <Header site={site} cartCount={cartCount} path={path} navigate={navigate} products={products} language={language} setLanguage={setLanguage} onOpenImageSearch={() => setImageSearchOpen(true)} />
     {cartFlight && <CartFlight item={cartFlight} />}
-    <main>{renderPage()}</main>
+    <main>{ready && !inventoryReady && <div className="container inventory-service-warning" role="alert"><strong>{language === "bn" ? "লাইভ দাম ও স্টক পাওয়া যাচ্ছে না" : "Live price and stock unavailable"}</strong><span>{inventoryError || (language === "bn" ? "নিরাপত্তার জন্য checkout সাময়িকভাবে বন্ধ আছে। পরে আবার চেষ্টা করুন।" : "Checkout is paused for safety. Please try again shortly.")}</span></div>}{renderPage()}</main>
     <Footer site={site} navigate={navigate} />
     <WhatsAppFloat site={site} language={language} />
     <ScrollControls productPage={path.startsWith("/product/")} />
@@ -449,7 +600,7 @@ function Header({ site, cartCount, path, navigate, products, language, setLangua
               <div className="search-suggestions-heading">{language === "bn" ? "আপনার জন্য মিলেছে" : "Related products"}<span>{suggestions.length}</span></div>
               {suggestions.map(({ product }, index) => <button type="button" role="option" aria-selected={activeSuggestion === index} className={`search-suggestion ${activeSuggestion === index ? "is-active" : ""}`} key={product.id} onMouseDown={(event) => event.preventDefault()} onClick={() => chooseSuggestion(product)}>
                 <span className="search-suggestion-image"><img src={imageFor(product)} alt="" onError={(event) => { event.currentTarget.style.display = "none"; }} /></span>
-                <span className="search-suggestion-copy"><strong>{language === "bn" ? (product.nameBn || product.name) : product.name}</strong><small>{product.brand || "No Brand"} · {product.category} · {product.stock ? formatBDT(productPrice(product)) : (product.priceDisplay || (language === "bn" ? "স্টকে নেই" : "Out of stock"))}</small></span><ArrowRight size={15} />
+                <span className="search-suggestion-copy"><strong>{language === "bn" ? (product.nameBn || product.name) : product.name}</strong><small>{product.brand || "No Brand"} · {product.category} · {formatBDT(productPrice(product))}</small></span><ArrowRight size={15} />
               </button>)}
             </> : <div className="search-suggestions-empty">{language === "bn" ? "মিল পাওয়া যায়নি—অন্য model বা keyword চেষ্টা করুন।" : "No matching product yet — try another model or keyword."}</div>}
             <button type="submit" className="search-suggestions-all" onMouseDown={(event) => event.preventDefault()}>{language === "bn" ? "সব search result দেখুন" : "See all search results"}<ArrowRight size={15} /></button>
@@ -508,7 +659,7 @@ function Footer({ site, navigate }: { site: SiteConfig; navigate: (path: string)
     ["Bangla QR", "/images/payment/bangla-qr.webp"],
     ["NPSB", "/images/payment/npsb.webp"],
   ];
-  return <footer className="footer"><div className="container footer-grid"><div className="footer-brand"><button className={`brand footer-logo ${site.logo ? "has-custom-logo" : ""}`} onClick={() => navigate("/")}>{site.logo && <img className="custom-brand-logo" src={site.logo} alt="" onError={(event) => { event.currentTarget.style.display = "none"; event.currentTarget.parentElement?.classList.remove("has-custom-logo"); }} />}<span className="brand-mark"><Zap size={20} fill="currentColor" /></span><span><strong>electronics</strong><b>dokan</b></span></button><p>Thoughtful components, honest prices and friendly support for builders across Bangladesh.</p><div className="social-row footer-social-images"><a href={site.social.facebook} aria-label="Facebook" target="_blank" rel="noreferrer"><img src={site.socialIcons?.facebook} alt="Facebook" onError={(event) => { event.currentTarget.style.display = "none"; }} /><Facebook size={16} /></a><a href={site.social.tiktok} aria-label="TikTok" target="_blank" rel="noreferrer"><img src={site.socialIcons?.tiktok} alt="TikTok" onError={(event) => { event.currentTarget.style.display = "none"; }} /><span className="social-text">♪</span></a><a href={`https://www.youtube.com/@${site.social.youtube}`} aria-label="YouTube" target="_blank" rel="noreferrer"><img src={site.socialIcons?.youtube} alt="YouTube" onError={(event) => { event.currentTarget.style.display = "none"; }} /><Youtube size={16} /></a></div></div><div><h4>Shop</h4><button onClick={() => navigate("/products")}>All products</button><button onClick={() => navigate("/brands")}>Brands</button><button onClick={() => navigate("/categories")}>Categories</button><button onClick={() => navigate("/products?category=Tools")}>Tools & accessories</button></div><div><h4>Customer care</h4><button onClick={() => navigate("/shipping")}>Shipping information</button><button onClick={() => navigate("/returns")}>Return / refund</button><button onClick={() => navigate("/contact")}>Contact us</button><button onClick={() => navigate("/privacy")}>Privacy</button></div><div className="footer-contact"><h4>Delivery partners</h4><div className="footer-courier-logos">{site.shipping.couriers.map((courier) => <a key={courier.id} href={courier.trackingUrl} target="_blank" rel="noreferrer" title={courier.name}><img src={courier.logo} alt={courier.name} onError={(event) => { event.currentTarget.style.display = "none"; }} /><span>{courier.name}</span></a>)}</div><h4>Need help?</h4><p><MapPin size={15} /> {site.address}</p><a href={`https://wa.me/${site.whatsappInternational}`} target="_blank" rel="noreferrer"><MessageCircle size={16} /> {site.whatsapp}</a><p><Clock3 size={15} /> {site.support.hours}</p><a href={`mailto:${site.support.email}`}><Send size={15} /> {site.support.email}</a><div className="payment-methods"><h4>Supported payment methods</h4><div className="payment-badges">{paymentMethods.map(([label, src]) => <span key={label}><img src={src} alt="" aria-hidden="true" onError={(event) => { event.currentTarget.style.display = "none"; }} /><b>{label}</b></span>)}</div></div></div></div><div className="container footer-bottom"><span>© {new Date().getFullYear()} Electronics Dokan. All rights reserved.</span><span>Guest checkout · WhatsApp ordering · No account required</span></div></footer>;
+  return <footer className="footer"><div className="container footer-grid"><div className="footer-brand"><button className={`brand footer-logo ${site.logo ? "has-custom-logo" : ""}`} onClick={() => navigate("/")}>{site.logo && <img className="custom-brand-logo" src={site.logo} alt="" onError={(event) => { event.currentTarget.style.display = "none"; event.currentTarget.parentElement?.classList.remove("has-custom-logo"); }} />}<span className="brand-mark"><Zap size={20} fill="currentColor" /></span><span><strong>electronics</strong><b>dokan</b></span></button><p>Thoughtful components, honest prices and friendly support for builders across Bangladesh.</p><div className="social-row footer-social-images"><a href={site.social.facebook} aria-label="Facebook" target="_blank" rel="noreferrer"><img src={site.socialIcons?.facebook} alt="Facebook" onError={(event) => { event.currentTarget.style.display = "none"; }} /><Facebook size={16} /></a><a href={site.social.tiktok} aria-label="TikTok" target="_blank" rel="noreferrer"><img src={site.socialIcons?.tiktok} alt="TikTok" onError={(event) => { event.currentTarget.style.display = "none"; }} /><span className="social-text">♪</span></a><a href={`https://www.youtube.com/@${site.social.youtube}`} aria-label="YouTube" target="_blank" rel="noreferrer"><img src={site.socialIcons?.youtube} alt="YouTube" onError={(event) => { event.currentTarget.style.display = "none"; }} /><Youtube size={16} /></a></div></div><div><h4>Shop</h4><button onClick={() => navigate("/products")}>All products</button><button onClick={() => navigate("/brands")}>Brands</button><button onClick={() => navigate("/categories")}>Categories</button><button onClick={() => navigate("/products?category=Tools")}>Tools & accessories</button></div><div><h4>Customer care</h4><button onClick={() => navigate("/shipping")}>Shipping information</button><button onClick={() => navigate("/returns")}>Return / refund</button><button onClick={() => navigate("/contact")}>Contact us</button><button onClick={() => navigate("/privacy")}>Privacy</button></div><div className="footer-contact"><h4>Delivery partners</h4><div className="footer-courier-logos">{site.shipping.couriers.map((courier) => <a key={courier.id} href={courier.trackingUrl} target="_blank" rel="noreferrer" title={courier.name}><img src={courier.logo} alt={courier.name} onError={(event) => { event.currentTarget.style.display = "none"; }} /><span>{courier.name}</span></a>)}</div><button type="button" className="footer-track-link" onClick={() => navigate("/tracking")}><Truck size={16} /> Track your order <ArrowRight size={15} /></button><h4>Need help?</h4><p><MapPin size={15} /> {site.address}</p><a href={`https://wa.me/${site.whatsappInternational}`} target="_blank" rel="noreferrer"><MessageCircle size={16} /> {site.whatsapp}</a><p><Clock3 size={15} /> {site.support.hours}</p><a href={`mailto:${site.support.email}`}><Send size={15} /> {site.support.email}</a><div className="payment-methods"><h4>Supported payment methods</h4><div className="payment-badges">{paymentMethods.map(([label, src]) => <span key={label}><img src={src} alt="" aria-hidden="true" onError={(event) => { event.currentTarget.style.display = "none"; }} /><b>{label}</b></span>)}</div></div></div></div><div className="container footer-bottom"><span>© {new Date().getFullYear()} Electronics Dokan. All rights reserved.</span><span>Guest checkout · WhatsApp ordering · No account required</span></div></footer>;
 }
 
 function OffersPage({ navigate }: { navigate: (path: string) => void }) {
@@ -718,7 +869,7 @@ function ProjectMatchProducts({ products, navigate, addToCart, language, matchId
     {bundleMode && <div className="project-bundle-toolbar"><label className="project-bundle-toggle"><input type="checkbox" checked={selectedMatches.length === matches.length} onChange={toggleAll} /><span><b>{bn ? "Build package" : "Build package"}</b><small>{selectedMatches.length}/{matches.length} {bn ? "টি selected" : "parts selected"}</small></span></label><button className="button button-primary" onClick={addPackage} disabled={!selectedMatches.length}><ShoppingCart size={16} /> {bn ? "Selected parts cart-এ নিন" : "Add selected package to cart"}</button></div>}
     <div className="project-shop-grid">{matches.map((product) => { const isSelected = selected[product.id] !== false; const isPreOrder = isPreOrderProduct(product); return <article className={`project-shop-card ${bundleMode && isSelected ? "bundle-selected" : ""} ${bundleMode && !isSelected ? "bundle-unselected" : ""}`} key={product.id}>
       <div className="project-shop-select-row">{bundleMode && <label className="project-shop-select"><input type="checkbox" checked={isSelected} onChange={() => setSelected((current) => ({ ...current, [product.id]: !isSelected }))} /><span>{isSelected ? (bn ? "প্যাকেজে আছে" : "Selected") : (bn ? "বাদ দেওয়া" : "Not selected")}</span></label>}<span className={`project-availability ${product.stock ? "ready" : isPreOrder ? "preorder" : "unavailable"}`}>{product.stock ? (bn ? "শিপের জন্য প্রস্তুত" : "Ready to ship") : isPreOrder ? (bn ? "প্রি-অর্ডার" : "Pre-order") : (bn ? "স্টকে নেই" : "Out of stock")}</span></div>
-      <button className="project-shop-image" onClick={() => navigate(`/product/${product.slug}`)}><img src={imageFor(product)} alt="" /></button><div className="project-shop-copy"><span>{product.category}</span><h3>{language === "bn" ? product.nameBn || product.name : product.name}</h3><p>{language === "bn" ? product.shortDescriptionBn || product.shortDescription : product.shortDescription}</p><div className="project-shop-actions"><strong>{product.stock ? formatBDT(product.price) : (product.priceDisplay || "Out of stock")}</strong><button className={`button ${product.stock ? "button-primary" : "button-secondary"}`} disabled={!product.stock && !isPreOrder} onClick={(event) => addToCart(product.id, 1, undefined, event.currentTarget)}>{product.stock ? (bn ? "কার্টে নিন" : "Add to cart") : isPreOrder ? (bn ? "প্রি-অর্ডার করুন" : "Pre-order") : (bn ? "স্টকে নেই" : "Out of stock")}</button></div></div></article>; })}</div>{missing.length > 0 && <div className="project-missing-parts"><h3>{bn ? "যেসব exact part এখনো catalogue-এ নেই" : "Exact parts not currently in the catalogue"}</h3><div>{missing.map((item) => <span key={item}>{item}</span>)}</div><button className="text-link" onClick={() => navigate("/contact")}>{bn ? "এই parts-এর stock চাইতে যোগাযোগ করুন" : "Ask us to stock these parts"} <ArrowRight size={15} /></button></div>}</section>;
+      <button className="project-shop-image" onClick={() => navigate(`/product/${product.slug}`)}><img src={imageFor(product)} alt="" /></button><div className="project-shop-copy"><span>{product.category}</span><h3>{language === "bn" ? product.nameBn || product.name : product.name}</h3><p>{language === "bn" ? product.shortDescriptionBn || product.shortDescription : product.shortDescription}</p><div className="project-shop-actions"><strong>{formatBDT(product.price)}</strong><button className={`button ${product.stock ? "button-primary" : "button-secondary"}`} disabled={!product.stock} onClick={(event) => addToCart(product.id, 1, undefined, event.currentTarget)}>{product.stock ? (bn ? "কার্টে নিন" : "Add to cart") : isPreOrder ? (bn ? "প্রি-অর্ডার করুন" : "Pre-order") : (bn ? "স্টকে নেই" : "Out of stock")}</button></div></div></article>; })}</div>{missing.length > 0 && <div className="project-missing-parts"><h3>{bn ? "যেসব exact part এখনো catalogue-এ নেই" : "Exact parts not currently in the catalogue"}</h3><div>{missing.map((item) => <span key={item}>{item}</span>)}</div><button className="text-link" onClick={() => navigate("/contact")}>{bn ? "এই parts-এর stock চাইতে যোগাযোগ করুন" : "Ask us to stock these parts"} <ArrowRight size={15} /></button></div>}</section>;
 }
 function ChyonRobotProjectPage({ navigate, language, products, addToCart }: { navigate: (path: string) => void; language: Language; products: Product[]; addToCart: (productId: string, qty?: number, variantId?: string, source?: HTMLElement) => void }) {
   const bn = language === "bn";
@@ -811,7 +962,7 @@ function ProductCard({ product, navigate, addToCart }: { product: Product; navig
   const hasVariants = product.variants?.length > 0;
   const src = imageFor(product);
   return <>
-    <article className="product-card"><button className="product-image-wrap" onClick={() => navigate(`/product/${product.slug}`)} aria-label={`View ${localizedProductName(product)}`}><div className="product-image-bg" /><img src={src} alt={localizedProductName(product)} loading="lazy" onError={(event) => { console.warn(`[Electronics Dokan] Missing image: ${src}`); event.currentTarget.src = "/images/placeholders/product-placeholder.webp"; }} /><span className="image-view">View details <ArrowUpRight /></span></button><button type="button" className="quick-view-button" onClick={() => setQuickViewOpen(true)} aria-label={`Quick view ${localizedProductName(product)}`}><Eye size={15} /><span>Quick view</span></button><div className="product-card-body"><div className="product-meta"><span>{product.brand || "No Brand"}</span><span className={product.stock ? "stock-in" : "stock-out"}><i />{product.stock ? (hasVariants ? `${product.variants.length} variants` : "In stock") : (isPreOrderProduct(product) ? "Pre-order" : "Out of stock")}</span></div><button className="product-name" onClick={() => navigate(`/product/${product.slug}`)}>{localizedProductName(product)}</button><p className="product-short">{localizedShortDescription(product)}</p><div className="product-bottom"><div className="price-wrap"><strong>{!product.stock ? (product.priceDisplay || "Out of stock") : hasVariants ? `Starting from ${formatBDT(productPrice(product))}` : formatBDT(product.price)}</strong>{(hasVariants ? product.variants[0]?.priceUnit : product.priceUnit) && <small className="unit-label">{priceUnitLabel(hasVariants ? product.variants[0]?.priceUnit : product.priceUnit)}</small>}</div><button className="add-button" onClick={(event) => hasVariants ? navigate(`/product/${product.slug}`) : addToCart(product.id, 1, undefined, event.currentTarget)} disabled={!product.stock} aria-label={hasVariants ? `Choose a variant of ${localizedProductName(product)}` : `Add ${localizedProductName(product)} to cart`}>{hasVariants ? <ArrowRight size={18} /> : <ShoppingCart size={18} />}</button></div></div></article>
+    <article className="product-card"><button className="product-image-wrap" onClick={() => navigate(`/product/${product.slug}`)} aria-label={`View ${localizedProductName(product)}`}><div className="product-image-bg" /><img src={src} alt={localizedProductName(product)} loading="lazy" onError={(event) => { console.warn(`[Electronics Dokan] Missing image: ${src}`); event.currentTarget.src = "/images/placeholders/product-placeholder.webp"; }} /><span className="image-view">View details <ArrowUpRight /></span></button><button type="button" className="quick-view-button" onClick={() => setQuickViewOpen(true)} aria-label={`Quick view ${localizedProductName(product)}`}><Eye size={15} /><span>Quick view</span></button><div className="product-card-body"><div className="product-meta"><span>{product.brand || "No Brand"}</span><span className={product.stock ? "stock-in" : "stock-out"}><i />{product.stockStatus || (product.stock ? (hasVariants ? `${product.variants.length} variants available` : "In stock") : "Stock not set")}</span></div><button className="product-name" onClick={() => navigate(`/product/${product.slug}`)}>{localizedProductName(product)}</button><p className="product-short">{localizedShortDescription(product)}</p><div className="product-bottom"><div className="price-wrap"><strong>{hasVariants ? `Starting from ${formatBDT(productPrice(product))}` : formatBDT(product.price)}</strong>{(hasVariants ? product.variants[0]?.priceUnit : product.priceUnit) && <small className="unit-label">{priceUnitLabel(hasVariants ? product.variants[0]?.priceUnit : product.priceUnit)}</small>}</div><button className="add-button" onClick={(event) => hasVariants ? navigate(`/product/${product.slug}`) : addToCart(product.id, 1, undefined, event.currentTarget)} disabled={!product.stock} aria-label={hasVariants ? `Choose a variant of ${localizedProductName(product)}` : `Add ${localizedProductName(product)} to cart`}>{hasVariants ? <ArrowRight size={18} /> : <ShoppingCart size={18} />}</button></div></div></article>
     {quickViewOpen && <QuickViewModal product={product} navigate={navigate} addToCart={addToCart} onClose={() => setQuickViewOpen(false)} />}
   </>;
 }
@@ -819,7 +970,7 @@ function ProductCard({ product, navigate, addToCart }: { product: Product; navig
 function QuickViewModal({ product, navigate, addToCart, onClose }: { product: Product; navigate: (path: string) => void; addToCart: (id: string, qty?: number, variantId?: string, source?: HTMLElement) => void; onClose: () => void }) {
   const hasVariants = product.variants?.length > 0;
   const bn = document.documentElement.lang === "bn";
-  return <div className="quick-view-modal" role="dialog" aria-modal="true" aria-label={bn ? "দ্রুত product view" : "Quick product view"} onClick={onClose}><div className="quick-view-card" onClick={(event) => event.stopPropagation()}><button type="button" className="quick-view-close" onClick={onClose} aria-label="Close quick view"><X size={18} /></button><div className="quick-view-image"><div className="product-image-bg" /><img src={imageFor(product)} alt={localizedProductName(product)} /></div><div className="quick-view-copy"><span className="eyebrow"><span className="eyebrow-line" /> {bn ? "দ্রুত দেখা" : "Quick view"}</span><h2>{localizedProductName(product)}</h2><p>{localizedShortDescription(product)}</p><strong className="quick-view-price">{product.stock ? (hasVariants ? `Starting from ${formatBDT(productPrice(product))}` : formatBDT(product.price)) : (product.priceDisplay || (bn ? "স্টকে নেই" : "Out of stock"))}</strong>{hasVariants && <small className="quick-view-variants">{product.variants.length} {bn ? "টি variant · detail page-এ নির্বাচন করুন" : "variants · choose on detail page"}</small>}<div className="quick-view-actions"><button type="button" className="button button-light" onClick={() => { onClose(); navigate(`/product/${product.slug}`); }}>{bn ? "বিস্তারিত দেখুন" : "View details"} <ArrowRight size={15} /></button>{!hasVariants && <button type="button" className="button button-primary" disabled={!product.stock} onClick={(event) => { addToCart(product.id, 1, undefined, event.currentTarget); onClose(); }}>{bn ? "কার্টে নিন" : "Add to cart"} <ShoppingCart size={15} /></button>}</div></div></div></div>;
+  return <div className="quick-view-modal" role="dialog" aria-modal="true" aria-label={bn ? "দ্রুত product view" : "Quick product view"} onClick={onClose}><div className="quick-view-card" onClick={(event) => event.stopPropagation()}><button type="button" className="quick-view-close" onClick={onClose} aria-label="Close quick view"><X size={18} /></button><div className="quick-view-image"><div className="product-image-bg" /><img src={imageFor(product)} alt={localizedProductName(product)} /></div><div className="quick-view-copy"><span className="eyebrow"><span className="eyebrow-line" /> {bn ? "দ্রুত দেখা" : "Quick view"}</span><h2>{localizedProductName(product)}</h2><p>{localizedShortDescription(product)}</p><strong className="quick-view-price">{hasVariants ? `Starting from ${formatBDT(productPrice(product))}` : formatBDT(product.price)}</strong>{hasVariants && <small className="quick-view-variants">{product.variants.length} {bn ? "টি variant · detail page-এ নির্বাচন করুন" : "variants · choose on detail page"}</small>}<div className="quick-view-actions"><button type="button" className="button button-light" onClick={() => { onClose(); navigate(`/product/${product.slug}`); }}>{bn ? "বিস্তারিত দেখুন" : "View details"} <ArrowRight size={15} /></button>{!hasVariants && <button type="button" className="button button-primary" disabled={!product.stock} onClick={(event) => { addToCart(product.id, 1, undefined, event.currentTarget); onClose(); }}>{bn ? "কার্টে নিন" : "Add to cart"} <ShoppingCart size={15} /></button>}</div></div></div></div>;
 }
 
 function CartFlight({ item }: { item: { image: string; name: string; fromX: number; fromY: number; toX: number; toY: number; durationMs: number } }) {
@@ -891,38 +1042,41 @@ function ProductPage({ products, navigate, addToCart }: { products: Product[]; n
   const slug = window.location.pathname.split("/").pop();
   const product = products.find((item) => item.slug === slug);
   const [query, setQuery] = useState("");
-  const [selectedId, setSelectedId] = useState(product?.variants?.[0]?.variantId || "");
+  const [selectedId, setSelectedId] = useState(product ? (product.variants.find((variant) => maxOrderQuantity(product, variant) > 0)?.variantId || product.variants[0]?.variantId || "") : "");
   const [quantity, setQuantity] = useState(1);
   const [zoomOpen, setZoomOpen] = useState(false);
   useEffect(() => {
     setQuery("");
-    setSelectedId(product?.variants?.[0]?.variantId || "");
+    setSelectedId(product ? (product.variants.find((variant) => maxOrderQuantity(product, variant) > 0)?.variantId || product.variants[0]?.variantId || "") : "");
     setQuantity(1);
     setZoomOpen(false);
   }, [product?.id]);
   if (!product) return <NotFoundPage navigate={navigate} />;
   const selected = product.variants?.find((v) => v.variantId === selectedId);
   const visible = (product.variants || []).filter((v) => [v.displayName, v.resistance, v.capacitance, v.voltage, v.powerRating, v.tolerance, v.marking].filter(Boolean).join(" ").toLowerCase().includes(query.toLowerCase()));
-  const maxQty = selected ? (selected.stockQuantityKnown === false ? 999 : selected.priceUnit === "per_2_pieces" ? Math.floor(selected.stockQuantity / 2) : selected.stockQuantity) : 999;
+  const maxQty = selected ? maxOrderQuantity(product, selected) : (product.variants?.length ? 0 : maxOrderQuantity(product));
   const unit = selected?.priceUnit || product.priceUnit;
   const src = imageFor(product, selectedId);
   const related = products.filter((item) => item.category === product.category && item.id !== product.id).slice(0, 4);
   const askMessage = `Hello Electronics Dokan, I have a question about:
 ${localizedProductName(product)}${selected ? ` — ${selected.displayName}` : ""}`;
   const buyNow = (source?: HTMLElement) => { addToCart(product.id, quantity, selectedId || undefined, source); navigate("/checkout"); };
-  return <div className="page-wrap"><div className="container breadcrumb"><button onClick={() => navigate("/")}>Home</button><ChevronRight size={14} /><button onClick={() => navigate(`/products?category=${encodeURIComponent(product.category)}`)}>{product.category}</button><ChevronRight size={14} /><span>{localizedProductName(product)}</span></div><section className="container product-detail"><div className="gallery"><div className="gallery-main"><div className="product-image-bg" /><img src={src} alt={`${localizedProductName(product)}${selected ? ` — ${selected.displayName}` : ""}`} onError={(event) => { console.warn(`[Electronics Dokan] Missing image: ${src}`); event.currentTarget.src = "/images/placeholders/product-placeholder.webp"; }} /><button className="image-zoom-control" type="button" onClick={() => setZoomOpen(true)} aria-label="Magnify product image" title="Zoom product image"><Search size={18} /></button>{zoomOpen && <ProductZoomModal src={src} alt={`${localizedProductName(product)} enlarged`} onClose={() => setZoomOpen(false)} />}</div></div><div className="detail-copy"><div className="product-meta"><span>{product.category} · {product.sku || product.id}</span><span className={product.stock ? "stock-in" : "stock-out"}><i /> {product.stockStatus || (product.stock ? "Available to order" : "Out of stock")}</span></div><h1>{localizedProductName(product)}</h1><p className="sku">SKU: <strong>{product.sku || "Not specified"}</strong> · {product.variants?.length || 0} selectable variants</p><div className="detail-price"><strong>{product.stock ? formatBDT(selected?.price ?? productPrice(product)) : (product.priceDisplay || "Out of stock")}</strong>{product.stock && <span className="unit-label">{priceUnitLabel(unit)}</span>}{!selected && product.stock && product.variants?.length > 0 && <small>Starting price</small>}</div><p className="detail-description">{localizedDescription(product)}</p>{product.variants?.length > 0 && <div className="variant-panel"><div className="variant-heading"><div><b>Choose a value or rating</b><small>{visible.length} of {product.variants.length} variants · duplicate source rows are preserved</small></div><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search value..." aria-label="Search variants" /></div><div className="variant-list">{visible.map((variant) => <button key={variant.variantId} className={`variant-option ${selectedId === variant.variantId ? "active" : ""}`} onClick={() => { setSelectedId(variant.variantId); setQuantity(1); }}><span><strong>{variant.displayName}</strong><small>{variant.resistance || variant.capacitance || variant.marking || ""}{variant.powerRating ? ` · ${variant.powerRating}` : ""}{variant.tolerance ? ` · ${variant.tolerance}` : ""}</small></span><span><b>{formatBDT(variant.price)}</b><small>{priceUnitLabel(variant.priceUnit)} · {variant.stockQuantityKnown === false ? "In stock" : `${variant.stockQuantity} pcs`}</small></span></button>)}</div></div>}<div className="detail-rule" /><div className="detail-actions"><div className="quantity-control"><button disabled={!product.stock} onClick={() => setQuantity(Math.max(1, quantity - 1))}><Minus size={15} /></button><b>{quantity}</b><button onClick={() => setQuantity(Math.min(maxQty, quantity + 1))} disabled={!product.stock || quantity >= maxQty}><Plus size={15} /></button></div><button className="button button-secondary" disabled={!product.stock || Boolean(product.variants?.length && !selected)} onClick={(event) => addToCart(product.id, quantity, selectedId || undefined, event.currentTarget)}><ShoppingCart size={17} /> Add to cart</button><button className="button button-primary" disabled={!product.stock || Boolean(product.variants?.length && !selected)} onClick={(event) => buyNow(event.currentTarget)}>Buy now <ArrowRight size={17} /></button></div><a className="ask-link" href={`https://wa.me/8801938640733?text=${encodeURIComponent(askMessage)}`} target="_blank" rel="noreferrer"><MessageCircle size={17} /> Have a question? Ask on WhatsApp</a><div className="shipping-note"><div><Truck size={17} /><span><b>Delivery across Bangladesh</b><small>Choose a courier at checkout</small></span></div><div><PackageCheck size={17} /><span><b>Ships with care</b><small>Bangladesh Post Office / Steadfast</small></span></div></div></div></section><section className="container detail-lower"><div className="detail-panel"><div className="panel-heading"><h2>Specifications</h2><span>Technical details</span></div><div className="spec-grid"><div><span>Availability</span><b>{product.stockStatus || "Available to order"}</b></div><div><span>SKU</span><b>{product.sku || "Not specified"}</b></div><div><span>Source item</span><b>#{product.sourceOrder}</b></div>{selected && Object.entries(selected).filter(([key]) => ["capacitance","voltage","resistance","powerRating","tolerance","marking"].includes(key) && Boolean(selected[key as keyof Variant])).map(([key, value]) => <div key={key}><span>{key}</span><b>{String(value)}</b></div>)}</div></div><div className="detail-panel product-resources"><div className="panel-heading"><h2>Documentation</h2><span>Files & useful links</span></div>{product.documentation?.length ? <div className="resource-link-list">{product.documentation.map((item) => <a key={item.url} href={item.url} target="_blank" rel="noreferrer"><span>{document.documentElement.lang === "bn" ? (item.titleBn || item.title) : item.title}</span><ArrowUpRight /></a>)}</div> : <p className="resource-empty">No documents added yet. Add documentation entries to this product in the catalogue data.</p>}<div className="resource-subsection"><h3>Best projects</h3>{product.projects?.length ? product.projects.map((item) => <a key={item.url} href={item.url} target="_blank" rel="noreferrer">{item.title} <ArrowUpRight /></a>) : <p className="resource-empty">Project links can be added for this product.</p>}</div><div className="resource-subsection"><h3>Application</h3><p>{localizedApplications(product).join(" · ") || (document.documentElement.lang === "bn" ? "এই product-এর application information যোগ করা হবে।" : "Add application ideas and recommended use cases for this product.")}</p></div><div className="attention-note"><b>{document.documentElement.lang === "bn" ? "সতর্কতা" : "Attention"}</b><p>{localizedAttention(product) || (document.documentElement.lang === "bn" ? "সংযোগের আগে voltage, polarity, stock status এবং compatibility যাচাই করুন।" : "Check voltage, polarity, stock status and compatibility before connecting this product.")}</p></div></div></section>{related.length > 0 && <section className="section container related-section"><SectionHeading eyebrow="Keep building" title="You may also like" /><ProductGrid products={related} navigate={navigate} addToCart={addToCart} /></section>}</div>;
+  return <div className="page-wrap"><div className="container breadcrumb"><button onClick={() => navigate("/")}>Home</button><ChevronRight size={14} /><button onClick={() => navigate(`/products?category=${encodeURIComponent(product.category)}`)}>{product.category}</button><ChevronRight size={14} /><span>{localizedProductName(product)}</span></div><section className="container product-detail"><div className="gallery"><div className="gallery-main"><div className="product-image-bg" /><img src={src} alt={`${localizedProductName(product)}${selected ? ` — ${selected.displayName}` : ""}`} onError={(event) => { console.warn(`[Electronics Dokan] Missing image: ${src}`); event.currentTarget.src = "/images/placeholders/product-placeholder.webp"; }} /><button className="image-zoom-control" type="button" onClick={() => setZoomOpen(true)} aria-label="Magnify product image" title="Zoom product image"><Search size={18} /></button>{zoomOpen && <ProductZoomModal src={src} alt={`${localizedProductName(product)} enlarged`} onClose={() => setZoomOpen(false)} />}</div></div><div className="detail-copy"><div className="product-meta"><span>{product.category} · {product.sku || product.id}</span><span className={product.stock ? "stock-in" : "stock-out"}><i /> {product.stockStatus || (product.stock ? "Available to order" : "Out of stock")}</span></div><h1>{localizedProductName(product)}</h1><p className="sku">SKU: <strong>{product.sku || "Not specified"}</strong> · {product.variants?.length || 0} selectable variants</p><div className="detail-price"><strong>{formatBDT(selected?.price ?? productPrice(product))}</strong><span className="unit-label">{priceUnitLabel(unit)}</span>{!selected && product.stock && product.variants?.length > 0 && <small>Starting price</small>}</div><p className="detail-description">{localizedDescription(product)}</p>{product.variants?.length > 0 && <div className="variant-panel"><div className="variant-heading"><div><b>Choose a value or rating</b><small>{visible.length} of {product.variants.length} variants · duplicate source rows are preserved</small></div><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search value..." aria-label="Search variants" /></div><div className="variant-list">{visible.map((variant) => <button key={variant.variantId} className={`variant-option ${selectedId === variant.variantId ? "active" : ""}`} onClick={() => { setSelectedId(variant.variantId); setQuantity(1); }}><span><strong>{variant.displayName}</strong><small>{variant.resistance || variant.capacitance || variant.marking || ""}{variant.powerRating ? ` · ${variant.powerRating}` : ""}{variant.tolerance ? ` · ${variant.tolerance}` : ""}</small></span><span><b>{formatBDT(variant.price)}</b><small>{priceUnitLabel(variant.priceUnit)} · {variant.stockQuantityKnown ? `${variant.stockQuantity} pcs${maxOrderQuantity(product, variant) === 0 ? " · Out of stock" : " available"}` : "Stock not set"}</small></span></button>)}</div></div>}<div className="detail-rule" /><div className="detail-actions"><div className="quantity-control"><button disabled={!product.stock} onClick={() => setQuantity(Math.max(1, quantity - 1))}><Minus size={15} /></button><b>{quantity}</b><button onClick={() => setQuantity(Math.min(maxQty, quantity + 1))} disabled={!product.stock || maxQty < quantity || quantity >= maxQty}><Plus size={15} /></button></div><button className="button button-secondary" disabled={!product.stock || maxQty < quantity || Boolean(product.variants?.length && !selected)} onClick={(event) => addToCart(product.id, quantity, selectedId || undefined, event.currentTarget)}><ShoppingCart size={17} /> Add to cart</button><button className="button button-primary" disabled={!product.stock || maxQty < quantity || Boolean(product.variants?.length && !selected)} onClick={(event) => buyNow(event.currentTarget)}>Buy now <ArrowRight size={17} /></button></div><a className="ask-link" href={`https://wa.me/8801938640733?text=${encodeURIComponent(askMessage)}`} target="_blank" rel="noreferrer"><MessageCircle size={17} /> Have a question? Ask on WhatsApp</a><div className="shipping-note"><div><Truck size={17} /><span><b>Delivery across Bangladesh</b><small>Choose a courier at checkout</small></span></div><div><PackageCheck size={17} /><span><b>Ships with care</b><small>Bangladesh Post Office / Steadfast</small></span></div></div></div></section><section className="container detail-lower"><div className="detail-panel"><div className="panel-heading"><h2>Specifications</h2><span>Technical details</span></div><div className="spec-grid"><div><span>Availability</span><b>{product.stockStatus || "Available to order"}</b></div><div><span>SKU</span><b>{product.sku || "Not specified"}</b></div><div><span>Source item</span><b>#{product.sourceOrder}</b></div>{selected && Object.entries(selected).filter(([key]) => ["capacitance","voltage","resistance","powerRating","tolerance","marking"].includes(key) && Boolean(selected[key as keyof Variant])).map(([key, value]) => <div key={key}><span>{key}</span><b>{String(value)}</b></div>)}</div></div><div className="detail-panel product-resources"><div className="panel-heading"><h2>Documentation</h2><span>Files & useful links</span></div>{product.documentation?.length ? <div className="resource-link-list">{product.documentation.map((item) => <a key={item.url} href={item.url} target="_blank" rel="noreferrer"><span>{document.documentElement.lang === "bn" ? (item.titleBn || item.title) : item.title}</span><ArrowUpRight /></a>)}</div> : <p className="resource-empty">No documents added yet. Add documentation entries to this product in the catalogue data.</p>}<div className="resource-subsection"><h3>Best projects</h3>{product.projects?.length ? product.projects.map((item) => <a key={item.url} href={item.url} target="_blank" rel="noreferrer">{item.title} <ArrowUpRight /></a>) : <p className="resource-empty">Project links can be added for this product.</p>}</div><div className="resource-subsection"><h3>Application</h3><p>{localizedApplications(product).join(" · ") || (document.documentElement.lang === "bn" ? "এই product-এর application information যোগ করা হবে।" : "Add application ideas and recommended use cases for this product.")}</p></div><div className="attention-note"><b>{document.documentElement.lang === "bn" ? "সতর্কতা" : "Attention"}</b><p>{localizedAttention(product) || (document.documentElement.lang === "bn" ? "সংযোগের আগে voltage, polarity, stock status এবং compatibility যাচাই করুন।" : "Check voltage, polarity, stock status and compatibility before connecting this product.")}</p></div></div></section>{related.length > 0 && <section className="section container related-section"><SectionHeading eyebrow="Keep building" title="You may also like" /><ProductGrid products={related} navigate={navigate} addToCart={addToCart} /></section>}</div>;
 }
 
-function CartPage({ products, cart, site, navigate, updateQty, removeFromCart }: { products: Product[]; cart: CartLine[]; site: SiteConfig; navigate: (path: string) => void; updateQty: (id: string, qty: number, variantId?: string) => void; removeFromCart: (id: string, variantId?: string) => void }) {
+function CartPage({ products, cart, site, navigate, updateQty, removeFromCart, inventoryReady }: { products: Product[]; cart: CartLine[]; site: SiteConfig; navigate: (path: string) => void; updateQty: (id: string, qty: number, variantId?: string) => void; removeFromCart: (id: string, variantId?: string) => void; inventoryReady: boolean }) {
   const lines = cart.map((line) => ({ ...line, product: products.find((product) => product.id === line.productId), variant: products.find((product) => product.id === line.productId)?.variants?.find((v) => v.variantId === line.variantId) })).filter((line) => line.product) as Array<CartLine & { product: Product; variant: Variant | undefined }>;
   const subtotal = lines.reduce((sum, line) => sum + (line.variant?.price ?? line.product.price) * line.qty, 0);
   const delivery = 0;
-  return <div className="page-wrap"><div className="container breadcrumb"><button onClick={() => navigate("/")}>Home</button><ChevronRight size={14} /><span>Your cart</span></div><div className="container page-intro cart-intro"><div><div className="eyebrow"><span className="eyebrow-line" /> Ready when you are</div><h1>Your cart</h1><p>{lines.length ? "Review your components before heading to checkout." : "Your next project starts here."}</p></div><span className="result-count">{lines.reduce((sum, line) => sum + line.qty, 0)} items</span></div>{!lines.length ? <div className="container"><EmptyState title="Your cart is waiting for a good idea" copy="Browse the collection and add the parts that bring your project to life." action="Start shopping" onAction={() => navigate("/products")} /></div> : <div className="container cart-layout"><div className="cart-lines">{lines.map(({ product, variant, qty }) => <div className="cart-line" key={`${product.id}-${variant?.variantId || "base"}`}><button className="cart-line-image" onClick={() => navigate(`/product/${product.slug}`)}><img src={imageFor(product, variant?.variantId)} alt={localizedProductName(product)} /></button><div className="cart-line-copy"><div className="product-meta"><span>{product.category}</span><span className={product.stock ? "stock-in" : "stock-out"}><i /> {product.stock ? "In stock" : "Out of stock"}</span></div><button className="cart-line-name" onClick={() => navigate(`/product/${product.slug}`)}>{localizedProductName(product)}{variant && <small>— {variant.displayName}</small>}</button><span className="cart-line-price">{formatBDT(variant?.price ?? product.price)} · {priceUnitLabel(variant?.priceUnit || product.priceUnit)}</span><small>{variant ? `SKU ${variant.variantId}` : product.sku || product.id}</small></div><div className="quantity-control"><button onClick={() => updateQty(product.id, qty - 1, variant?.variantId)}><Minus size={14} /></button><b>{qty}</b><button onClick={() => updateQty(product.id, qty + 1, variant?.variantId)} disabled={Boolean(variant && variant.stockQuantityKnown !== false && qty >= (variant.priceUnit === "per_2_pieces" ? Math.floor(variant.stockQuantity / 2) : variant.stockQuantity))}><Plus size={14} /></button></div><strong className="cart-line-total">{formatBDT((variant?.price ?? product.price) * qty)}</strong><button className="remove-line" onClick={() => removeFromCart(product.id, variant?.variantId)} aria-label="Remove item"><X size={17} /></button></div>)}<button className="continue-shopping" onClick={() => navigate("/products")}><ArrowLeft size={15} /> Continue shopping</button></div><OrderSummary subtotal={subtotal} delivery={delivery} site={site} navigate={navigate} /></div>}</div>;
+  const unavailableLines = lines.filter((line) => maxOrderQuantity(line.product, line.variant) < line.qty);
+  const checkoutEnabled = inventoryReady && unavailableLines.length === 0;
+  const checkoutMessage = !inventoryReady ? "Live prices and stock are unavailable. Refresh the page and try again." : "Adjust quantities or remove items that are out of stock.";
+  return <div className="page-wrap"><div className="container breadcrumb"><button onClick={() => navigate("/")}>Home</button><ChevronRight size={14} /><span>Your cart</span></div><div className="container page-intro cart-intro"><div><div className="eyebrow"><span className="eyebrow-line" /> Ready when you are</div><h1>Your cart</h1><p>{lines.length ? "Review your components before heading to checkout." : "Your next project starts here."}</p></div><span className="result-count">{lines.reduce((sum, line) => sum + line.qty, 0)} items</span></div>{!lines.length ? <div className="container"><EmptyState title="Your cart is waiting for a good idea" copy="Browse the collection and add the parts that bring your project to life." action="Start shopping" onAction={() => navigate("/products")} /></div> : <div className="container cart-layout"><div className="cart-lines">{lines.map(({ product, variant, qty }) => <div className="cart-line" key={`${product.id}-${variant?.variantId || "base"}`}><button className="cart-line-image" onClick={() => navigate(`/product/${product.slug}`)}><img src={imageFor(product, variant?.variantId)} alt={localizedProductName(product)} /></button><div className="cart-line-copy"><div className="product-meta"><span>{product.category}</span><span className={maxOrderQuantity(product, variant) > 0 ? "stock-in" : "stock-out"}><i /> {lineStockLabel(product, variant)}</span></div><button className="cart-line-name" onClick={() => navigate(`/product/${product.slug}`)}>{localizedProductName(product)}{variant && <small>— {variant.displayName}</small>}</button><span className="cart-line-price">{formatBDT(variant?.price ?? product.price)} · {priceUnitLabel(variant?.priceUnit || product.priceUnit)}</span><small>{variant ? `SKU ${variant.variantId}` : product.sku || product.id}</small></div><div className="quantity-control"><button onClick={() => updateQty(product.id, qty - 1, variant?.variantId)}><Minus size={14} /></button><b>{qty}</b><button onClick={() => updateQty(product.id, qty + 1, variant?.variantId)} disabled={!inventoryReady || qty >= maxOrderQuantity(product, variant)}><Plus size={14} /></button></div><strong className="cart-line-total">{formatBDT((variant?.price ?? product.price) * qty)}</strong><button className="remove-line" onClick={() => removeFromCart(product.id, variant?.variantId)} aria-label="Remove item"><X size={17} /></button></div>)}{!checkoutEnabled && <div className="cart-stock-warning" role="status">{checkoutMessage}</div>}<button className="continue-shopping" onClick={() => navigate("/products")}><ArrowLeft size={15} /> Continue shopping</button></div><OrderSummary subtotal={subtotal} delivery={delivery} site={site} navigate={navigate} checkoutEnabled={checkoutEnabled} disabledMessage={checkoutMessage} /></div>}</div>;
 }
 
-function OrderSummary({ subtotal, delivery, site, navigate, checkout = true }: { subtotal: number; delivery: number; site: SiteConfig; navigate: (path: string) => void; checkout?: boolean }) { return <aside className="order-summary"><div className="summary-heading"><h2>Order summary</h2><span>BDT</span></div><div className="summary-row"><span>Subtotal</span><b>{formatBDT(subtotal)}</b></div><div className="summary-row"><span>Delivery <small>Select courier at checkout</small></span><b>{delivery ? formatBDT(delivery) : "—"}</b></div><div className="summary-rule" /><div className="summary-row summary-total"><span>Total</span><b>{formatBDT(subtotal + delivery)}</b></div><p className="summary-note"><Truck size={15} /> Courier and delivery charge are selected at checkout.</p>{checkout && <button className="button button-primary summary-button" onClick={() => navigate("/checkout")}>Go to checkout <ArrowRight size={17} /></button>}<p className="summary-trust"><BadgeCheck size={14} /> Secure guest checkout · No account required</p></aside>; }
+function OrderSummary({ subtotal, delivery, site, navigate, checkout = true, checkoutEnabled = true, disabledMessage = "" }: { subtotal: number; delivery: number; site: SiteConfig; navigate: (path: string) => void; checkout?: boolean; checkoutEnabled?: boolean; disabledMessage?: string }) { return <aside className="order-summary"><div className="summary-heading"><h2>Order summary</h2><span>BDT</span></div><div className="summary-row"><span>Subtotal</span><b>{formatBDT(subtotal)}</b></div><div className="summary-row"><span>Delivery <small>Select courier at checkout</small></span><b>{delivery ? formatBDT(delivery) : "—"}</b></div><div className="summary-rule" /><div className="summary-row summary-total"><span>Total</span><b>{formatBDT(subtotal + delivery)}</b></div><p className="summary-note"><Truck size={15} /> Courier and delivery charge are selected at checkout.</p>{checkout && <><button className="button button-primary summary-button" disabled={!checkoutEnabled} onClick={() => navigate("/checkout")}>Go to checkout <ArrowRight size={17} /></button>{!checkoutEnabled && <small className="summary-stock-note">{disabledMessage}</small>}</>}<p className="summary-trust"><BadgeCheck size={14} /> Secure guest checkout · No account required</p></aside>; }
 
-function CheckoutPage({ products, cart, site, locations, navigate, clearCart }: { products: Product[]; cart: CartLine[]; site: SiteConfig; locations: LocationData | null; navigate: (path: string) => void; clearCart: () => void }) {
+function CheckoutPage({ products, cart, site, locations, navigate, clearCart, inventoryReady, refreshInventory }: { products: Product[]; cart: CartLine[]; site: SiteConfig; locations: LocationData | null; navigate: (path: string) => void; clearCart: () => void; inventoryReady: boolean; refreshInventory: () => Promise<{ ok: boolean; changed: boolean }> }) {
   const lines = cart.map((line) => ({ ...line, product: products.find((product) => product.id === line.productId), variant: products.find((product) => product.id === line.productId)?.variants?.find((v) => v.variantId === line.variantId) })).filter((line) => line.product) as Array<CartLine & { product: Product; variant: Variant | undefined }>;
   const subtotal = lines.reduce((sum, line) => sum + (line.variant?.price ?? line.product.price) * line.qty, 0);
   const [form, setForm] = useState<CheckoutForm>({ fullName: "", mobile: "", altMobile: "", division: "", district: "", upazila: "", postOffice: "", postCode: "", fullAddress: "", area: "", note: "", courierId: "", couponCode: "", paymentMethod: "Cash on Delivery", paymentMobile: "", transactionId: "", email: "" });
@@ -935,6 +1089,7 @@ function CheckoutPage({ products, cart, site, locations, navigate, clearCart }: 
   const delivery = selectedCoupon?.freeShipping ? 0 : (selectedCourier?.deliveryCharge || 0);
   const discount = selectedCoupon && "amount" in selectedCoupon ? Math.min(selectedCoupon.amount ?? 0, subtotal) : 0;
   const total = Math.max(0, subtotal + delivery - discount);
+  const checkoutStockReady = inventoryReady && lines.every((line) => maxOrderQuantity(line.product, line.variant) >= line.qty);
   const [checkoutIdentity, setCheckoutIdentity] = useState(() => getCheckoutIdentity());
   const orderNumber = checkoutIdentity.orderNumber;
   const [submitting, setSubmitting] = useState(false);
@@ -949,9 +1104,14 @@ function CheckoutPage({ products, cart, site, locations, navigate, clearCart }: 
     if (form.paymentMethod !== "Cash on Delivery") required.push("paymentMobile", "transactionId");
     if (required.some((key) => !form[key].trim())) { setError("Please complete all required delivery details before continuing."); return; }
     if (!/^01\d{9}$/.test(form.mobile.replace(/\s+/g, ""))) { setError("Please enter a valid Bangladesh mobile number, for example 01912345678."); return; }
+    if (!checkoutStockReady) { setError("Live stock is not available for one or more cart items. Return to your cart and review availability."); return; }
+    setSubmitting(true);
+    const refreshResult = await refreshInventory();
+    if (!refreshResult.ok) { setSubmitting(false); setError("Live prices and stock could not be checked. Please try again shortly."); return; }
+    if (refreshResult.changed) { setSubmitting(false); setError("A live price or stock quantity changed. Review the updated cart and submit again."); return; }
     const itemPayload = lines.map((line) => {
       const unitPrice = line.variant?.price ?? line.product.price;
-      return { productName: localizedProductName(line.product), productId: line.product.id, sku: line.variant?.variantId || line.product.sku || line.product.id, quantity: line.qty, unitPrice, subtotal: unitPrice * line.qty };
+      return { productName: localizedProductName(line.product), productId: line.product.id, variantId: line.variant?.variantId, sku: line.variant?.sku || line.product.sku || line.product.id, priceUnit: line.variant?.priceUnit || line.product.priceUnit || "per_piece", quantity: line.qty, unitPrice, subtotal: unitPrice * line.qty };
     });
     const payload: OrderPayload = {
       clientRequestId: orderNumber,
@@ -975,16 +1135,20 @@ function CheckoutPage({ products, cart, site, locations, navigate, clearCart }: 
         setWhatsAppFallbackUrl(whatsappUrl);
       }
     };
-    setSubmitting(true);
     try {
       const result = await submitOrderToRelay(payload, checkoutIdentity.idempotencyKey);
       if (!result.ok) {
         if (result.statusCode === 409) {
           if (whatsappWindow && !whatsappWindow.closed) whatsappWindow.close();
           setWhatsAppFallbackUrl(null);
-          clearCheckoutIdentity();
-          setCheckoutIdentity(getCheckoutIdentity());
-          setError(`${result.error || "This checkout attempt was already recorded with different details."} A new order reference is ready only if you intend to place a separate order.`);
+          if (result.code === "IDEMPOTENCY_CONFLICT") {
+            clearCheckoutIdentity();
+            setCheckoutIdentity(getCheckoutIdentity());
+            setError(`${result.error || "This checkout attempt was already recorded with different details."} A new order reference is ready only if you intend to place a separate order.`);
+          } else {
+            await refreshInventory();
+            setError(result.error || "Prices or stock changed. Review your cart before submitting again.");
+          }
           return;
         }
         openWhatsApp();
