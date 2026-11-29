@@ -31,13 +31,14 @@ Useful routes:
 
 | Path | Purpose |
 |---|---|
-| `/admin` | Owner-only order dashboard and shipment/status updates |
+| `/admin` | Owner-only order dashboard, full order editing, shipment/status updates, product metadata/price/stock editing |
 | `/track` | Customer lookup page (the main storefront also has `/tracking`) |
 | `/api/health` | Unauthenticated health response |
 | `/api/orders` | Storefront checkout submission |
 | `/api/orders/track` | Customer-safe tracking lookup |
 | `/api/admin/*` | Owner-authorized order and inventory reads/updates, Telegram retry APIs |
-| `/api/catalog/inventory` | Public read-only product/variant prices and stock, limited by storefront-origin CORS |
+| `/api/catalog/inventory` | Public read-only complete product catalogue overlaid with current product/variant prices and stock, limited by storefront-origin CORS |
+| `/api/admin/catalog/:productId` | Owner-only complete product metadata read/update; stable product and variant IDs are required |
 
 The storefront calls `https://edorders-a4wubss8.manus.space/api/orders` and `https://edorders-a4wubss8.manus.space/api/orders/track`. The Orders app's page visibility is owner/private; its `/api/*` routes are handled by the application. The customer tracking workflow is embedded on the public storefront, so customers do not need to visit the admin app.
 
@@ -45,7 +46,7 @@ The storefront calls `https://edorders-a4wubss8.manus.space/api/orders` and `htt
 
 The database retains customer contact details, delivery address, items/variants, quantities, amounts, coupon, courier, payment method/reference fields, transaction identifier, customer note, source, order/courier statuses, courier waybill/link, Telegram delivery state and an audit history. Private order APIs require Manus OAuth and exactly one email matching `OWNER_EMAIL`; no other email address is admitted. Admin responses are marked `private, no-store`.
 
-The browser may know the public Orders app origin; it must never receive the Telegram bot token or destination chat ID. The storefront overlays every price/variant with the live catalog, periodically refreshes it and disables checkout when live catalog data is unavailable. Cart quantity and checkout are revalidated against live stock, and the server still makes the authoritative locked price/stock decision. The server allows order submissions only from `https://electronicsdokan.com` and `https://www.electronicsdokan.com`. Customer lookup requires the random tracking code issued at checkout and the order's checkout phone number, is rate-limited, and returns only customer-safe order/status/shipment details (not a full address, phone, email, payment credentials, or internal notes).
+The browser may know the public Orders app origin; it must never receive the Telegram bot token or destination chat ID. The storefront fetches complete editable product metadata and overlays current prices/variant prices/stock, periodically refreshes it and disables checkout when live catalog data is unavailable. Cart quantity and checkout are revalidated against live stock, and the server still makes the authoritative locked price/stock decision. The server allows order submissions only from `https://electronicsdokan.com` and `https://www.electronicsdokan.com`. Customer lookup requires the random tracking code issued at checkout and the order's checkout phone number, is rate-limited, and returns only customer-safe order/status/shipment details (not a full address, phone, email, payment credentials, or internal notes).
 
 The checkout continues to prepare the existing WhatsApp message. The store's Privacy page discloses what checkout data is stored and forwarded to Telegram, how it is used for fulfilment and tracking, and that WhatsApp has separate privacy practices.
 
@@ -115,4 +116,6 @@ Successful order acceptance verifies database prices and available stock in a tr
 
 The order detail drawer includes print-only shipping-label and invoice layouts. Print output includes saved address, customer contact, order/waybill, item prices and quantities, totals and payment reference as applicable, while hiding dashboard chrome.
 
-The managed MySQL database is shared by development and production. The additive inventory migration and insert-only catalogue seed are deliberate one-time writes; do not use fake orders or test Telegram messages during validation.
+The owner can edit the complete product JSON metadata and each existing variant's customer-facing fields. Catalog writes keep product/variant identity stable, synchronize changed prices into the inventory rows, and record before/after catalogue audit events; physical stock remains in its separate inventory control. Order edits can change customer/address/payment/shipping fields and add/remove/replace item lines. The server locks the order and affected inventory rows, reconciles each old/new line using the saved/current price unit, validates totals, and writes the edit and its before/after audit snapshot in one transaction. Unknown or insufficient stock rejects the entire edit. Order reference, tracking code, idempotency ID, original source and creation time are retained.
+
+The managed MySQL database is shared by development and production. The additive product metadata/audit migration was applied and the insert-only seed added 177 catalogue metadata records without overwriting inventory prices, stock, or orders. Do not use fake orders or test Telegram messages during validation. The inventory table has 341 product/variant rows; opening stock is still unknown until the owner enters actual physical counts. Do not open purchasing until those real counts are entered.

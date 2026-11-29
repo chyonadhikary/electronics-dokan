@@ -42,7 +42,7 @@ import { FormEvent, ReactNode, useEffect, useMemo, useRef, useState } from "reac
 import { toast, Toaster } from "sonner";
 import { ESPLoader, Transport } from "esptool-js";
 import "./index.css";
-import { clearCheckoutIdentity, fetchLiveInventory, getCheckoutIdentity, submitOrderToRelay, type LiveInventoryItem, type OrderPayload } from "./orderIntegration";
+import { clearCheckoutIdentity, fetchLiveCatalog, getCheckoutIdentity, submitOrderToRelay, type LiveCatalogProduct, type LiveInventoryItem, type OrderPayload } from "./orderIntegration";
 import { OrderTrackingPage } from "./OrderTrackingPage";
 import { ImageSearchModal } from "./ImageSearchModal";
 
@@ -210,11 +210,11 @@ const isSeasonalProduct = (product: Product) => /season|festival|gift|light|led|
 const productSearchText = (product: Product) => [product.name, product.nameBn, product.id, product.slug, product.sku, product.category, product.sourceCategory, product.brand, product.shortDescription, product.shortDescriptionBn, product.description, product.descriptionBn, product.attention, product.attentionBn, ...(product.applications || []), ...(product.applicationsBn || []), ...(product.keywords || []), ...(product.tags || []), ...(product.projects || []).flatMap((project) => [project.title, project.url]), ...(product.variants || []).flatMap((variant) => [variant.displayName, variant.productFamily, variant.resistance, variant.capacitance, variant.voltage, variant.powerRating, variant.tolerance, variant.marking])].filter(Boolean).join(" ").toLocaleLowerCase();
 
 type LiveCatalogResult = { products: Product[]; complete: boolean };
-
-function mergeLiveInventory(catalog: Product[], records: LiveInventoryItem[]): LiveCatalogResult {
+function mergeLiveInventory(catalog: Product[], records: LiveInventoryItem[], liveProducts?: LiveCatalogProduct[]): LiveCatalogResult {
+  const sourceCatalog = liveProducts ? liveProducts as Product[] : catalog;
   const byKey = new Map(records.map((item) => [`${item.productId}::${item.variantId}`, item]));
   let complete = true;
-  const products = catalog.map((product) => {
+  const products = sourceCatalog.map((product) => {
     if (product.variants?.length) {
       const variants = product.variants.map((variant) => {
         const live = byKey.get(`${product.id}::${variant.variantId}`);
@@ -255,7 +255,7 @@ function mergeLiveInventory(catalog: Product[], records: LiveInventoryItem[]): L
       stockStatus: !known ? "Stock not set" : available ? `${quantity} pcs available` : "Out of stock",
     };
   });
-  const expectedCount = catalog.reduce((sum, product) => sum + (product.variants?.length || 1), 0);
+  const expectedCount = sourceCatalog.reduce((sum, product) => sum + (product.variants?.length || 1), 0);
   complete = complete && records.length === expectedCount;
   return { products, complete };
 }
@@ -270,14 +270,7 @@ function maxOrderQuantity(product: Product, variant?: Variant): number {
 
 function liveCatalogDiffers(before: Product[], after: Product[]): boolean {
   if (before.length !== after.length) return true;
-  return before.some((oldProduct, index) => {
-    const next = after[index];
-    if (!next || oldProduct.id !== next.id || oldProduct.price !== next.price || oldProduct.sku !== next.sku || oldProduct.priceUnit !== next.priceUnit || oldProduct.stock !== next.stock || oldProduct.stockStatus !== next.stockStatus || oldProduct.stockQuantity !== next.stockQuantity || oldProduct.stockQuantityKnown !== next.stockQuantityKnown) return true;
-    return oldProduct.variants.length !== next.variants.length || oldProduct.variants.some((oldVariant, variantIndex) => {
-      const newVariant = next.variants[variantIndex];
-      return !newVariant || oldVariant.variantId !== newVariant.variantId || oldVariant.price !== newVariant.price || oldVariant.priceUnit !== newVariant.priceUnit || oldVariant.sku !== newVariant.sku || oldVariant.stockQuantity !== newVariant.stockQuantity || oldVariant.stockQuantityKnown !== newVariant.stockQuantityKnown;
-    });
-  });
+  return before.some((oldProduct, index) => JSON.stringify(oldProduct) !== JSON.stringify(after[index]));
 }
 
 function lineStockLabel(product: Product, variant?: Variant): string {
@@ -343,8 +336,8 @@ function App() {
       const sourceProducts = productData as Product[];
       let loadedProducts = sourceProducts;
       try {
-        const records = await fetchLiveInventory();
-        const merged = mergeLiveInventory(sourceProducts, records);
+        const liveCatalog = await fetchLiveCatalog();
+        const merged = mergeLiveInventory(sourceProducts, liveCatalog.items, liveCatalog.products);
         if (!merged.complete) throw new Error("Live inventory is incomplete.");
         loadedProducts = merged.products;
         setInventoryReady(true);
@@ -437,8 +430,8 @@ function App() {
 
   const refreshInventory = async (): Promise<{ ok: boolean; changed: boolean }> => {
     try {
-      const records = await fetchLiveInventory();
-      const merged = mergeLiveInventory(products, records);
+      const liveCatalog = await fetchLiveCatalog();
+      const merged = mergeLiveInventory(products, liveCatalog.items, liveCatalog.products);
       if (!merged.complete) throw new Error("The live catalog is incomplete.");
       const cartChanged = cart.some((line) => {
         const before = products.find((item) => item.id === line.productId);

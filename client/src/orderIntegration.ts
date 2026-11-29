@@ -119,11 +119,18 @@ export type LiveInventoryItem = {
   stockQuantity: number | null;
 };
 
-export async function fetchLiveInventory(): Promise<LiveInventoryItem[]> {
+export type LiveCatalogProduct = { id: string; [key: string]: unknown };
+export type LiveCatalog = { items: LiveInventoryItem[]; products: LiveCatalogProduct[] };
+
+export async function fetchLiveCatalog(): Promise<LiveCatalog> {
   const response = await fetch(LIVE_INVENTORY_URL, { headers: { Accept: "application/json" }, cache: "no-store" });
-  const result = await response.json() as { items?: LiveInventoryItem[]; error?: string };
-  if (!response.ok || !Array.isArray(result.items)) throw new Error(result.error || "Live prices and stock could not be loaded.");
-  return result.items;
+  const result = await response.json() as { items?: LiveInventoryItem[]; products?: LiveCatalogProduct[]; error?: string };
+  if (!response.ok || !Array.isArray(result.items) || !Array.isArray(result.products)) throw new Error(result.error || "Live catalogue, prices and stock could not be loaded.");
+  return { items: result.items, products: result.products };
+}
+
+export async function fetchLiveInventory(): Promise<LiveInventoryItem[]> {
+  return (await fetchLiveCatalog()).items;
 }
 
 export type OrderSubmitResult = {
