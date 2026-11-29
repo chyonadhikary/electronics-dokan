@@ -200,7 +200,7 @@ const imagePath = (filename?: string) => {
 };
 const imageFor = (product: Product, variantId?: string) => {
   const variant = product.variants?.find((v) => v.variantId === variantId);
-  return variant ? imagePath(variant.image) : (product.images?.[0] || imagePath(product.image));
+  return variant ? imagePath(variant.image) : imagePath(product.image || product.images?.[0]);
 };
 const percentOff = (product: Product) => product.oldPrice ? Math.round((1 - product.price / product.oldPrice) * 100) : 0;
 const slugToTitle = (slug: string) => slug.split("-").map((part) => part[0]?.toUpperCase() + part.slice(1)).join(" ");
