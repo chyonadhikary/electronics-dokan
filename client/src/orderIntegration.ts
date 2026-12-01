@@ -108,6 +108,25 @@ export type CustomerTrackingOrder = {
 export const ORDER_SERVICE_ORIGIN = "https://edorders-a4wubss8.manus.space";
 export const ORDER_RELAY_URL = `${ORDER_SERVICE_ORIGIN}/api/orders`;
 export const LIVE_INVENTORY_URL = `${ORDER_SERVICE_ORIGIN}/api/catalog/inventory`;
+export const CHECKOUT_SETTINGS_URL = `${ORDER_SERVICE_ORIGIN}/api/checkout/settings`;
+
+export type ManagedCoupon = {
+  code: string;
+  label: string;
+  discountType: "fixed_amount" | "percent" | "free_shipping";
+  discountValue: number;
+};
+export type ManagedCourier = { id: string; name: string; deliveryCharge: number };
+export type CheckoutSettings = { couriers: ManagedCourier[]; coupons: ManagedCoupon[] };
+
+export async function fetchCheckoutSettings(): Promise<CheckoutSettings> {
+  const response = await fetch(CHECKOUT_SETTINGS_URL, { headers: { Accept: "application/json" }, cache: "no-store" });
+  const result = await response.json() as Partial<CheckoutSettings> & { error?: string };
+  if (!response.ok || !Array.isArray(result.couriers) || !Array.isArray(result.coupons)) {
+    throw new Error(result.error || "Courier and coupon settings could not be loaded.");
+  }
+  return { couriers: result.couriers, coupons: result.coupons };
+}
 
 export type LiveInventoryItem = {
   productId: string;

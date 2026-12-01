@@ -13,6 +13,7 @@ GitHub Pages storefront (electronicsdokan.com)
    │                         ├── persist order + audit event in MySQL
    │                         └── send server-side Telegram notification
    ├── GET /api/catalog/inventory (live prices + stock; storefront-origin CORS)
+   ├── GET /api/checkout/settings (active coupons + current courier charges; storefront-origin CORS)
    ├── POST /api/orders/track (tracking code + checkout phone)
    └── open WhatsApp draft
 
@@ -37,6 +38,8 @@ Useful routes:
 | `/api/orders` | Storefront checkout submission |
 | `/api/orders/track` | Customer-safe tracking lookup |
 | `/api/admin/*` | Owner-authorized order and inventory reads/updates, Telegram retry APIs |
+| `/api/checkout/settings` | Public, storefront-origin-only active coupon rules and current courier charges |
+| `/api/admin/commerce` | Owner-only coupon list/create/edit/disable and courier-charge updates |
 | `/api/catalog/inventory` | Public read-only complete product catalogue overlaid with current product/variant prices and stock, limited by storefront-origin CORS |
 | `/api/admin/catalog/:productId` | Owner-only complete product metadata read/update; stable product and variant IDs are required |
 
@@ -46,7 +49,7 @@ The storefront calls `https://edorders-a4wubss8.manus.space/api/orders` and `htt
 
 The database retains customer contact details, delivery address, items/variants, quantities, amounts, coupon, courier, payment method/reference fields, transaction identifier, customer note, source, order/courier statuses, courier waybill/link, Telegram delivery state and an audit history. Private order APIs require Manus OAuth and exactly one email matching `OWNER_EMAIL`; no other email address is admitted. Admin responses are marked `private, no-store`.
 
-The browser may know the public Orders app origin; it must never receive the Telegram bot token or destination chat ID. The storefront fetches complete editable product metadata and overlays current prices/variant prices/stock, periodically refreshes it and disables checkout when live catalog data is unavailable. Cart quantity and checkout are revalidated against live stock, and the server still makes the authoritative locked price/stock decision. The server allows order submissions only from `https://electronicsdokan.com` and `https://www.electronicsdokan.com`. Customer lookup requires the random tracking code issued at checkout and the order's checkout phone number, is rate-limited, and returns only customer-safe order/status/shipment details (not a full address, phone, email, payment credentials, or internal notes).
+The browser may know the public Orders app origin; it must never receive the Telegram bot token or destination chat ID. The storefront fetches complete editable product metadata and overlays current prices/variant prices/stock, periodically refreshes it and disables checkout when live catalog data is unavailable. It also loads active coupons and courier fees from `/api/checkout/settings`; it disables checkout when those settings are unavailable. On submission, the Orders server derives the coupon rule, discount, courier charge and total again from persisted settings instead of trusting client amounts. `ED20` and `EDFREESHIP` are permanently reserved and rejected server-side; the remaining existing fixed-value offers were moved into the coupon table so the owner can manage them there. The server allows checkout and settings requests only from `https://electronicsdokan.com` and `https://www.electronicsdokan.com`. Customer lookup requires the random tracking code issued at checkout and the order's checkout phone number, is rate-limited, and returns only customer-safe order/status/shipment details (not a full address, phone, email, payment credentials, or internal notes).
 
 The checkout continues to prepare the existing WhatsApp message. The store's Privacy page discloses what checkout data is stored and forwarded to Telegram, how it is used for fulfilment and tracking, and that WhatsApp has separate privacy practices.
 
@@ -67,6 +70,7 @@ Never put the bot token, chat ID or administrator email in React source, public 
 | File | Purpose |
 |---|---|
 | `client/src/orderIntegration.ts` | Browser-safe order submission and tracking clients; public app origin |
+| Orders app `client/src/pages/CommerceSettingsPanel.tsx` | Owner-only coupon generation/management and courier fee editor |
 | `client/src/OrderTrackingPage.tsx` | Storefront tracking form, safe result view, WhatsApp and courier links |
 | `client/src/orderTracking.css` | Responsive tracking form/result styles |
 | `client/src/App.tsx` | Existing checkout payload and handoff, routing, confirmation and Privacy copy |
