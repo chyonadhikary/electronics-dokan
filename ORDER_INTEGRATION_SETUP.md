@@ -8,6 +8,7 @@ The storefront remains a static GitHub Pages site. Checkout now submits the exis
 Customer
    ↓
 GitHub Pages storefront (electronicsdokan.com)
+   ├── POST /api/orders/payment-proof ──→ Orders app (private image upload)
    ├── POST /api/orders ──→ Orders app
    │                         ├── validate + deduplicate
    │                         ├── persist order + audit event in MySQL
@@ -35,9 +36,12 @@ Useful routes:
 | `/admin` | Owner-only order dashboard, full order editing, shipment/status updates, product metadata/price/stock editing |
 | `/track` | Customer lookup page (the main storefront also has `/tracking`) |
 | `/api/health` | Unauthenticated health response |
-| `/api/orders` | Storefront checkout submission |
+| `/api/orders` | Storefront checkout submission; server recalculates the COD advance or prepaid total |
+| `/api/orders/payment-proof` | Raw JPEG/PNG/WebP screenshot upload, max 5 MB; object is stored privately and indexed in MySQL |
 | `/api/orders/track` | Customer-safe tracking lookup |
 | `/api/admin/*` | Owner-authorized order and inventory reads/updates, Telegram retry APIs |
+| `/api/admin/orders/:id/payment-proof` | Owner-only, 5-minute signed retrieval link for the order screenshot |
+| `/api/admin/orders/:id/payment-review` | Owner-only verify/reject action; payment review is audited |
 | `/api/checkout/settings` | Public, storefront-origin-only active coupon rules and current courier charges |
 | `/api/admin/commerce` | Owner-only coupon list/create/edit/disable and courier-charge updates |
 | `/api/catalog/inventory` | Public read-only complete product catalogue overlaid with current product/variant prices and stock, limited by storefront-origin CORS |
@@ -47,11 +51,11 @@ The storefront calls `https://edorders-a4wubss8.manus.space/api/orders` and `htt
 
 ## Data and security boundaries
 
-The database retains customer contact details, delivery address, items/variants, quantities, amounts, coupon, courier, payment method/reference fields, transaction identifier, customer note, source, order/courier statuses, courier waybill/link, Telegram delivery state and an audit history. Private order APIs require Manus OAuth and exactly one email matching `OWNER_EMAIL`; no other email address is admitted. Admin responses are marked `private, no-store`.
+The database retains customer contact details, delivery address, items/variants, quantities, amounts, coupon, courier, payment method/provider/reference fields, transaction identifier, payment review state, private proof index ID, customer note, source, order/courier statuses, courier waybill/link, Telegram delivery state and an audit history. Screenshot bytes are stored under the private object-storage namespace; only the object key and metadata are indexed in the database. Private order APIs and screenshot retrieval require Manus OAuth and exactly one email matching `OWNER_EMAIL`; no other email address is admitted. Admin responses are marked `private, no-store`; screenshot retrieval issues a short-lived signed URL only after owner authorization.
 
 The browser may know the public Orders app origin; it must never receive the Telegram bot token or destination chat ID. The storefront fetches complete editable product metadata and overlays current prices/variant prices/stock, periodically refreshes it and disables checkout when live catalog data is unavailable. It also loads active coupons and courier fees from `/api/checkout/settings`; it disables checkout when those settings are unavailable. On submission, the Orders server derives the coupon rule, discount, courier charge and total again from persisted settings instead of trusting client amounts. `ED20` and `EDFREESHIP` are permanently reserved and rejected server-side; the remaining existing fixed-value offers were moved into the coupon table so the owner can manage them there. The server allows checkout and settings requests only from `https://electronicsdokan.com` and `https://www.electronicsdokan.com`. Customer lookup requires the random tracking code issued at checkout and the order's checkout phone number, is rate-limited, and returns only customer-safe order/status/shipment details (not a full address, phone, email, payment credentials, or internal notes).
 
-The checkout continues to prepare the existing WhatsApp message. The store's Privacy page discloses what checkout data is stored and forwarded to Telegram, how it is used for fulfilment and tracking, and that WhatsApp has separate privacy practices.
+Checkout also prepares a WhatsApp summary, but the payment screenshot is not included in that message or in Telegram. The store Privacy page discloses checkout data collection, Telegram order-notification use, private screenshot review and WhatsApp's separate privacy practices.
 
 ## Protected configuration
 
@@ -69,7 +73,7 @@ Never put the bot token, chat ID or administrator email in React source, public 
 
 | File | Purpose |
 |---|---|
-| `client/src/orderIntegration.ts` | Browser-safe order submission and tracking clients; public app origin |
+| `client/src/orderIntegration.ts` | Browser-safe order submission, private screenshot upload and tracking clients; public app origin |
 | Orders app `client/src/pages/CommerceSettingsPanel.tsx` | Owner-only coupon generation/management and courier fee editor |
 | `client/src/OrderTrackingPage.tsx` | Storefront tracking form, safe result view, WhatsApp and courier links |
 | `client/src/orderTracking.css` | Responsive tracking form/result styles |
@@ -78,11 +82,18 @@ Never put the bot token, chat ID or administrator email in React source, public 
 
 ## Payload and idempotency
 
-The existing payload shape is preserved: customer name, phone and alternative contact, optional email, full address and sub-locations, every product/variant, SKU, quantity, unit price and line subtotal, coupon, discount, delivery charge, subtotal, total, courier, payment method/account reference, payment mobile, transaction ID, customer note, storefront origin and client request ID.
+The payload includes customer name, phone and alternative contact, optional email, full address and sub-locations, every product/variant, SKU, quantity, unit price and line subtotal, coupon, discount, delivery charge, subtotal, total, courier, payment method/provider/account reference, payer mobile, transaction ID, paid-now amount, private proof ID, customer note, storefront origin and client request ID.
 
 The client request ID remains the human-readable order reference. Separately, the storefront creates a cryptographically random UUID, retains it in the current browser tab for retries, and sends it in the `X-ED-Request` header. The server uses that header as the unique idempotency key; a repeated key with different order details is rejected rather than attached to an unrelated order. Older callers without the header remain accepted using their client request ID as a compatibility fallback. The server creates a separate random tracking code. A single transaction writes the new order and its initial audit event. Telegram credentials are used only server-side.
 
 The WhatsApp draft is prepared in a new tab opened synchronously with the checkout action, then navigated to the final message after the order request completes. If the browser blocks that tab, checkout shows an explicit WhatsApp link instead.
+
+## Payment advance and private screenshot review
+When Cash on Delivery is selected, checkout calculates the advance from the selected courier's current configured delivery charge (after any applicable checkout discount) and requires that amount to be paid before order submission. For other payment methods, the full authoritative order total is payable now. The Orders server independently recomputes courier charge, coupon, total and required paid-now amount; it rejects a mismatched amount.
+
+For any non-zero paid-now amount, all configured providers—including bKash, Nagad, Rocket, Bangla QR, NPSP and future providers—require payer mobile, transaction ID and a JPEG, PNG or WebP screenshot (maximum 5 MB). The NPSP configuration currently contains contact-for-instructions copy, not an invented payment account. The browser uploads raw image bytes to `/api/orders/payment-proof`; the server checks declared MIME, image signature, size, rate limit and storefront origin before placing the object in private storage. Only its private key and metadata are recorded in `payment_proof_uploads`; the private storage key is never sent to the browser or Telegram.
+
+The owner opens an order in `/admin` to request a five-minute signed screenshot URL, view the proof, and mark it verified or rejected. Signed URLs are refreshed on demand. The dashboard shows provider, paid-now amount, balance, payer mobile and transaction ID; the proof is not returned by customer tracking or sent to Telegram. The initial payment state is `pending`; confirmation/processing/shipping changes are blocked while review is unresolved. Payment-reference or amount changes return the proof to review. A no-advance order uses `not_required` and needs no screenshot.
 
 ## Safe verification
 

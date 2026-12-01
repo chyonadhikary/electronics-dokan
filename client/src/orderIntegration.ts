@@ -31,6 +31,9 @@ export type OrderPayload = {
   total: number;
   courier: string;
   paymentMethod: string;
+  paymentProvider: string;
+  paymentAmount: number;
+  paymentProofId: string;
   paymentNumber: string;
   paymentMobile: string;
   transactionId: string;
@@ -107,6 +110,7 @@ export type CustomerTrackingOrder = {
 
 export const ORDER_SERVICE_ORIGIN = "https://edorders-a4wubss8.manus.space";
 export const ORDER_RELAY_URL = `${ORDER_SERVICE_ORIGIN}/api/orders`;
+export const PAYMENT_PROOF_UPLOAD_URL = `${ORDER_SERVICE_ORIGIN}/api/orders/payment-proof`;
 export const LIVE_INVENTORY_URL = `${ORDER_SERVICE_ORIGIN}/api/catalog/inventory`;
 export const CHECKOUT_SETTINGS_URL = `${ORDER_SERVICE_ORIGIN}/api/checkout/settings`;
 
@@ -118,6 +122,23 @@ export type ManagedCoupon = {
 };
 export type ManagedCourier = { id: string; name: string; deliveryCharge: number };
 export type CheckoutSettings = { couriers: ManagedCourier[]; coupons: ManagedCoupon[] };
+
+export async function uploadPaymentProofToRelay(file: File, idempotencyKey: string): Promise<{ proofId: string }> {
+  const allowedTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
+  if (!allowedTypes.has(file.type) || file.size < 1 || file.size > 5 * 1024 * 1024) {
+    throw new Error("Upload a JPEG, PNG or WebP screenshot no larger than 5 MB.");
+  }
+  const response = await fetch(PAYMENT_PROOF_UPLOAD_URL, {
+    method: "POST",
+    headers: { "Content-Type": file.type, Accept: "application/json", "X-ED-Request": idempotencyKey },
+    body: file,
+  });
+  const result = await response.json() as { ok?: boolean; proofId?: string; error?: string };
+  if (!response.ok || !result.ok || typeof result.proofId !== "string") {
+    throw new Error(result.error || "The payment screenshot could not be uploaded securely.");
+  }
+  return { proofId: result.proofId };
+}
 
 export async function fetchCheckoutSettings(): Promise<CheckoutSettings> {
   const response = await fetch(CHECKOUT_SETTINGS_URL, { headers: { Accept: "application/json" }, cache: "no-store" });
