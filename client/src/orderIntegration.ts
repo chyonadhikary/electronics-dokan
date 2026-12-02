@@ -114,6 +114,13 @@ export const ORDER_RELAY_URL = `${ORDER_SERVICE_ORIGIN}/api/orders`;
 export const PAYMENT_PROOF_UPLOAD_URL = `${ORDER_SERVICE_ORIGIN}/api/orders/payment-proof`;
 export const LIVE_INVENTORY_URL = `${ORDER_SERVICE_ORIGIN}/api/catalog/inventory`;
 export const CHECKOUT_SETTINGS_URL = `${ORDER_SERVICE_ORIGIN}/api/checkout/settings`;
+export const BANGLA_QR_IMAGE_URL = `${ORDER_SERVICE_ORIGIN}/api/checkout/bangla-qr`;
+
+export function getBanglaQrImageUrl(amountBdt: number): string {
+  const url = new URL(BANGLA_QR_IMAGE_URL);
+  url.searchParams.set("amount", String(amountBdt));
+  return url.toString();
+}
 
 export type ManagedCoupon = {
   code: string;
