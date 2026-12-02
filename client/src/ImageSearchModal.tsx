@@ -37,6 +37,27 @@ type Props = {
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 const MAX_PROCESSING_DIMENSION = 1600;
 const englishStopWords = new Set(["the", "and", "with", "for", "module", "board", "piece", "pcs", "electronics"]);
+let clipClassifierPromise: Promise<unknown> | null = null;
+
+async function semanticImageMatches(file: File, products: ImageSearchProduct[], onProgress: (message: string) => void): Promise<SearchResult[]> {
+  onProgress("Loading the on-device AI model… (first use downloads model files)");
+  clipClassifierPromise ??= import("@huggingface/transformers").then(({ pipeline }) => pipeline("zero-shot-image-classification", "Xenova/clip-vit-base-patch32", { dtype: "q8" }));
+  const classifier = await clipClassifierPromise as (image: string, labels: string[], options: { top_k: number }) => Promise<Array<{ label: string; score: number }>>;
+  const canvas = await prepareImage(file);
+  const imageData = canvas.toDataURL("image/jpeg", 0.88);
+  const labelToProduct = new Map<string, ImageSearchProduct>();
+  const labels = products.map((product) => {
+    const label = [product.name, product.brand, product.category, product.sku, product.shortDescription].filter(Boolean).join(" ").slice(0, 180);
+    labelToProduct.set(label, product);
+    return label;
+  });
+  onProgress("Comparing image meaning with product catalogue…");
+  const output = await classifier(imageData, labels, { top_k: 8 });
+  return output.flatMap(({ label, score }) => {
+    const product = labelToProduct.get(label);
+    return product && score >= 0.04 ? [{ product, score: Math.round(score * 100), evidence: ["On-device AI visual match"] }] : [];
+  });
+}
 
 const normalize = (value: string) => value.toLocaleLowerCase().normalize("NFKC").replace(/[–—−]/g, "-").replace(/[^a-z0-9\u0980-\u09ff]+/g, " ").replace(/\s+/g, " ").trim();
 const tokens = (value: string) => normalize(value).split(" ").filter((token) => token.length > 1 && !englishStopWords.has(token));
@@ -276,6 +297,7 @@ export function ImageSearchModal({ open, products, language, onClose, navigate, 
   const [error, setError] = useState("");
   const [dragging, setDragging] = useState(false);
   const [visualResults, setVisualResults] = useState<SearchResult[]>([]);
+  const [aiSearching, setAiSearching] = useState(false);
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const processingIdRef = useRef(0);
@@ -370,6 +392,22 @@ export function ImageSearchModal({ open, products, language, onClose, navigate, 
   const onInput = (event: ChangeEvent<HTMLInputElement>) => { const selected = event.target.files?.[0]; if (selected) void acceptFile(selected); event.target.value = ""; };
   const onDrop = (event: DragEvent<HTMLDivElement>) => { event.preventDefault(); setDragging(false); const dropped = event.dataTransfer.files?.[0]; if (dropped) void acceptFile(dropped); };
   const reset = () => { processingIdRef.current += 1; if (preview) URL.revokeObjectURL(preview); setFile(null); setPreview(""); setOcrText(""); setVisualResults([]); setStatus("idle"); setStatusMessage(""); setError(""); setDragging(false); };
+  const searchWithAI = async () => {
+    if (!file) return;
+    setAiSearching(true);
+    setError("");
+    try {
+      const matches = await semanticImageMatches(file, products, setStatusMessage);
+      setVisualResults((current) => {
+        const byId = new Map(current.map((item) => [item.product.id, item]));
+        matches.forEach((item) => { const existing = byId.get(item.product.id); byId.set(item.product.id, existing ? { ...existing, score: existing.score + item.score, evidence: Array.from(new Set([...existing.evidence, ...item.evidence])) } : item); });
+        return Array.from(byId.values()).sort((a, b) => b.score - a.score).slice(0, 8);
+      });
+      setStatusMessage(matches.length ? (isBn ? "AI visual search সম্পন্ন" : "AI visual search complete") : (isBn ? "AI model কোনো স্পষ্ট match পায়নি" : "The AI model did not find a clear match"));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : (isBn ? "AI image search চালু করা যায়নি। OCR/text search এখনও ব্যবহার করতে পারবেন।" : "AI image search could not start. OCR/text search is still available."));
+    } finally { setAiSearching(false); }
+  };
 
   return <div className="image-search-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeModal(); }}>
     <section className="image-search-modal" role="dialog" aria-modal="true" aria-labelledby="image-search-title">
@@ -385,6 +423,7 @@ export function ImageSearchModal({ open, products, language, onClose, navigate, 
         <div className="image-search-results-panel"><div className="image-search-status">{status === "processing" && <LoaderCircle className="spin" size={17} />}{status === "done" && <CheckCircle2 size={17} />}{status === "error" && <X size={17} />}{statusMessage || (isBn ? "Processing…" : "Processing…")}</div><p className="image-search-method-note">{isBn ? "লেখা পাওয়া গেলে OCR/model match এবং না পাওয়া গেলে catalogue photo similarity—দুইভাবে সম্ভাব্য product খোঁজা হয়।" : "The search combines readable label OCR with real catalogue-photo similarity when no model text is available."}</p>
           <label className="image-search-field-label" htmlFor="ocr-text">{isBn ? "Detected text (প্রয়োজনে ঠিক করুন)" : "Detected text (edit if needed)"}</label><textarea id="ocr-text" value={ocrText} onChange={(event) => setOcrText(event.target.value)} placeholder={isBn ? "যেমন: L298N, TP4056, ESP32…" : "For example: L298N, TP4056, ESP32…"} rows={2} />
           {error && <div className="image-search-error">{error}</div>}
+          {status !== "processing" && <button type="button" className="button button-secondary" onClick={() => void searchWithAI()} disabled={aiSearching || !products.length}>{aiSearching && <LoaderCircle className="spin" size={15} />}{aiSearching ? (isBn ? "AI খুঁজছে…" : "AI is searching…") : (isBn ? "আরও ভালো মিলের জন্য AI search" : "Try semantic AI image search")} <small>{isBn ? "প্রথমবার model download হবে; image device ছাড়বে না" : "First use downloads a model; your image stays on this device"}</small></button>}
           {status !== "processing" && (ocrText.trim() || visualResults.length > 0) && results.length > 0 && <><div className="image-search-results-heading"><div><span className="eyebrow"><span className="eyebrow-line" />{isBn ? "Possible matches" : "Possible matches"}</span><h3>{isBn ? "সম্ভাব্য পণ্য" : "Possible products"}</h3></div><span>{results.length}</span></div><div className="image-search-result-grid">{results.map(({ product, evidence }) => <article className="image-search-result-card" key={product.id}><img src={imageFor(product)} alt="" onError={(event) => { event.currentTarget.style.display = "none"; }} /><div className="image-search-result-copy"><small>{product.brand || "No Brand"} · {product.category}</small><h4>{isBn ? (product.nameBn || product.name) : product.name}</h4><b>{priceLabel(product)}</b><span className="image-search-evidence">{evidence.join(" · ")}</span><div className="image-search-result-actions"><button type="button" className="button button-secondary" onClick={() => { closeModal(); navigate(`/product/${product.slug}`); }}>{isBn ? "দেখুন" : "View product"}</button>{(product.variants || []).length <= 1 && product.stock !== false && <button type="button" className="button button-primary" onClick={(event) => addToCart(product.id, product.variants?.[0]?.variantId, event.currentTarget)}>{isBn ? "Cart-এ দিন" : "Add to cart"}</button>}</div></div></article>)}</div></>}
           {status !== "processing" && (ocrText.trim() || visualResults.length > 0) && !results.length && <div className="image-search-empty"><strong>{isBn ? "Exact product শনাক্ত করা যায়নি" : "We couldn’t identify an exact product."}</strong><p>{isBn ? "Detected text পরিবর্তন করে আবার চেষ্টা করুন, অথবা normal search ব্যবহার করুন।" : "Edit the detected text and try again, or use the normal product search."}</p></div>}
           {status === "done" && !ocrText.trim() && !visualResults.length && <div className="image-search-empty"><strong>{isBn ? "কোনো পরিষ্কার model label বা visual match পাওয়া যায়নি" : "No clear model label or visual match was found."}</strong><p>{isBn ? "আরও পরিষ্কার, কাছ থেকে component-এর ছবি দিয়ে আবার চেষ্টা করুন।" : "Try a clearer, closer photo of the component."}</p></div>}

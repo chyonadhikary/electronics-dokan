@@ -2028,3 +2028,28 @@ html, body, #root { max-width: 100%; overflow-x: hidden; }
 .payment-qr-card { display: grid; gap: 9px; justify-items: start; margin-top: 12px; }
 .payment-qr-image { display: block; width: min(220px, 100%); max-height: 310px; object-fit: contain; border: 1px solid #c8e5e2; border-radius: 10px; background: #fff; }
 .payment-qr-download { display: inline-flex; align-items: center; gap: 6px; padding: 8px 11px; font-size: 11px; text-decoration: none; }
+
+
+/* Guided order helper: simple, no-API checkout assistance. */
+.order-assistant { margin: 14px auto 22px; max-width: 980px; overflow: hidden; border: 1px solid #dbe4ef; border-radius: 18px; background: #fff; box-shadow: 0 12px 36px rgba(15, 36, 64, .08); }
+.order-assistant-header { display: flex; align-items: flex-start; gap: 12px; padding: 18px 20px; background: linear-gradient(120deg, #f0f8ff, #f7fbff); border-bottom: 1px solid #e4ebf3; }
+.order-assistant-icon { display: grid; width: 36px; height: 36px; flex: 0 0 36px; place-items: center; color: #087f8c; border-radius: 12px; background: #dff6f2; }
+.order-assistant-header h3 { margin: 1px 0 4px; font-size: 16px; }
+.order-assistant-header p { margin: 0; color: #66758a; font-size: 12px; line-height: 1.55; }
+.order-assistant-header > button { margin-left: auto; padding: 6px; color: #66758a; border: 0; background: transparent; cursor: pointer; }
+.order-assistant-progress { display: flex; gap: 10px; padding: 14px 20px; border-bottom: 1px solid #edf1f5; }
+.order-assistant-progress span { display: flex; align-items: center; gap: 6px; color: #8a96a7; font-size: 11px; }
+.order-assistant-progress span.active { color: #087f8c; font-weight: 700; }
+.order-assistant-progress i { display: grid; width: 21px; height: 21px; place-items: center; border-radius: 50%; background: #eef2f7; font-style: normal; }
+.order-assistant-progress .active i { color: #fff; background: #087f8c; }
+.order-assistant-body { padding: 18px 20px 20px; }
+.order-assistant-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.order-assistant-field { display: grid; gap: 6px; color: #46556a; font-size: 12px; font-weight: 650; }
+.order-assistant-field input, .order-assistant-field select { width: 100%; min-height: 42px; padding: 9px 11px; color: #15243a; border: 1px solid #d5deea; border-radius: 10px; background: #fff; font: inherit; }
+.order-assistant-field input:focus, .order-assistant-field select:focus { outline: 2px solid rgba(8, 127, 140, .22); border-color: #087f8c; }
+.order-assistant-review { display: grid; gap: 7px; padding: 14px; color: #26364d; border-radius: 12px; background: #f5f8fb; font-size: 13px; }
+.order-assistant-review small { margin-top: 6px; color: #66758a; line-height: 1.55; }
+.order-assistant-error { margin: 12px 0 0; color: #b42318; font-size: 12px; }
+.order-assistant-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 17px; }
+.checkout-assistant-trigger { margin-left: 12px; }
+@media (max-width: 640px) { .checkout-assistant-trigger { margin: 10px 0 0; } .order-assistant-progress { justify-content: space-between; gap: 3px; padding-inline: 12px; } .order-assistant-progress span { gap: 4px; font-size: 9px; } .order-assistant-body { padding: 14px 13px 16px; } .order-assistant-grid { grid-template-columns: 1fr; } .order-assistant-header { padding: 14px; } }
