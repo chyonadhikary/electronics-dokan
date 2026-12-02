@@ -128,7 +128,7 @@ export type ManagedCoupon = {
   discountType: "fixed_amount" | "percent" | "free_shipping";
   discountValue: number;
 };
-export type ManagedCourier = { id: string; name: string; deliveryCharge: number };
+export type ManagedCourier = { id: string; name: string; deliveryCharge: number; codAllowed: boolean };
 export type ManagedPaymentProvider = { id: string; name: string; instructions: string; details: Array<{ label: string; value: string }>; codAllowed: boolean; deliveryChargeAdvanceRequired: boolean };
 export type CheckoutSettings = { couriers: ManagedCourier[]; coupons: ManagedCoupon[]; paymentProviders: ManagedPaymentProvider[] };
 
