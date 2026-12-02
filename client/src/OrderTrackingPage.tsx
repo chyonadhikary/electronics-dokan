@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { ArrowUpRight, ChevronRight, MessageCircle, PackageCheck, Search, Truck } from "lucide-react";
-import { lookupOrderTracking, type CustomerTrackingOrder } from "./orderIntegration";
+import { fetchCheckoutSettings, lookupOrderTracking, type CustomerTrackingOrder } from "./orderIntegration";
 import "./orderTracking.css";
 
 type TrackingSiteConfig = {
@@ -56,6 +56,14 @@ function formatDate(value: string, bn: boolean) {
 
 export function OrderTrackingPage({ site, navigate }: Props) {
   const bn = document.documentElement.lang === "bn";
+  const [couriers, setCouriers] = useState<TrackingSiteConfig["shipping"]["couriers"]>([]);
+  useEffect(() => {
+    let active = true;
+    fetchCheckoutSettings().then((settings) => {
+      if (active) setCouriers(settings.couriers.map((courier) => ({ ...courier, ...site.shipping.couriers.find((known) => known.id === courier.id), id: courier.id, name: courier.name })));
+    }).catch(() => { if (active) setCouriers([]); });
+    return () => { active = false; };
+  }, [site]);
   const [trackingCode, setTrackingCode] = useState(() => new URLSearchParams(window.location.search).get("code") ?? "");
   const [phone, setPhone] = useState("");
   const [loading, setLoading] = useState(false);
@@ -149,11 +157,11 @@ export function OrderTrackingPage({ site, navigate }: Props) {
             <p>{bn ? "Courier portal বেছে নিন:" : "Official courier portals:"}</p>
           </div>
           <div className="courier-tracking-links">
-            {site.shipping.couriers.map((courier) => courier.trackingUrl ? (
+            {couriers.map((courier) => courier.trackingUrl ? (
               <a key={courier.id} href={courier.trackingUrl} target="_blank" rel="noreferrer">
                 {courier.name}<ArrowUpRight size={14} />
               </a>
-            ) : null)}
+            ) : <span key={courier.id} className="courier-tracking-name">{courier.name}</span>)}
           </div>
         </aside>
       </section>

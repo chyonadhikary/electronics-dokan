@@ -32,6 +32,7 @@ export type OrderPayload = {
   courier: string;
   paymentMethod: string;
   paymentProvider: string;
+  paymentProviderId: string;
   paymentAmount: number;
   paymentProofId: string;
   paymentNumber: string;
@@ -121,7 +122,8 @@ export type ManagedCoupon = {
   discountValue: number;
 };
 export type ManagedCourier = { id: string; name: string; deliveryCharge: number };
-export type CheckoutSettings = { couriers: ManagedCourier[]; coupons: ManagedCoupon[] };
+export type ManagedPaymentProvider = { id: string; name: string; instructions: string; details: Array<{ label: string; value: string }>; codAllowed: boolean; deliveryChargeAdvanceRequired: boolean };
+export type CheckoutSettings = { couriers: ManagedCourier[]; coupons: ManagedCoupon[]; paymentProviders: ManagedPaymentProvider[] };
 
 export async function uploadPaymentProofToRelay(file: File, idempotencyKey: string): Promise<{ proofId: string }> {
   const allowedTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
@@ -143,10 +145,12 @@ export async function uploadPaymentProofToRelay(file: File, idempotencyKey: stri
 export async function fetchCheckoutSettings(): Promise<CheckoutSettings> {
   const response = await fetch(CHECKOUT_SETTINGS_URL, { headers: { Accept: "application/json" }, cache: "no-store" });
   const result = await response.json() as Partial<CheckoutSettings> & { error?: string };
-  if (!response.ok || !Array.isArray(result.couriers) || !Array.isArray(result.coupons)) {
-    throw new Error(result.error || "Courier and coupon settings could not be loaded.");
+  if (!response.ok || !Array.isArray(result.couriers) || !Array.isArray(result.coupons) || !Array.isArray(result.paymentProviders)) {
+    throw new Error(result.error || "Courier, coupon and payment provider settings could not be loaded.");
   }
-  return { couriers: result.couriers, coupons: result.coupons };
+  const validProviders = result.paymentProviders.every((provider) => provider && typeof provider.id === "string" && provider.id.length > 0 && typeof provider.name === "string" && typeof provider.instructions === "string" && Array.isArray(provider.details) && provider.details.every((detail) => detail && typeof detail.label === "string" && typeof detail.value === "string") && typeof provider.codAllowed === "boolean" && typeof provider.deliveryChargeAdvanceRequired === "boolean");
+  if (!validProviders) throw new Error("Live payment provider settings are invalid.");
+  return { couriers: result.couriers, coupons: result.coupons, paymentProviders: result.paymentProviders };
 }
 
 export type LiveInventoryItem = {
