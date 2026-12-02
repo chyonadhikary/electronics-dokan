@@ -1071,7 +1071,7 @@ function OrderSummary({ subtotal, delivery, site, navigate, checkout = true, che
 function CheckoutPage({ products, cart, site, locations, navigate, clearCart, inventoryReady, refreshInventory }: { products: Product[]; cart: CartLine[]; site: SiteConfig; locations: LocationData | null; navigate: (path: string) => void; clearCart: () => void; inventoryReady: boolean; refreshInventory: () => Promise<{ ok: boolean; changed: boolean }> }) {
   const lines = cart.map((line) => ({ ...line, product: products.find((product) => product.id === line.productId), variant: products.find((product) => product.id === line.productId)?.variants?.find((v) => v.variantId === line.variantId) })).filter((line) => line.product) as Array<CartLine & { product: Product; variant: Variant | undefined }>;
   const subtotal = lines.reduce((sum, line) => sum + (line.variant?.price ?? line.product.price) * line.qty, 0);
-  const [form, setForm] = useState<CheckoutForm>({ fullName: "", mobile: "", altMobile: "", division: "", district: "", upazila: "", postOffice: "", postCode: "", fullAddress: "", area: "", note: "", courierId: "", couponCode: "", paymentMethod: "Cash on Delivery", paymentProvider: "", paymentMobile: "", transactionId: "", email: "" });
+  const [form, setForm] = useState<CheckoutForm>({ fullName: "", mobile: "", altMobile: "", division: "", district: "", upazila: "", postOffice: "", postCode: "", fullAddress: "", area: "", note: "", courierId: "", couponCode: "", paymentMethod: "Bangla QR", paymentProvider: "bangla-qr", paymentMobile: "", transactionId: "", email: "" });
   const [error, setError] = useState("");
   const [paymentProofFile, setPaymentProofFile] = useState<File | null>(null);
   const [paymentProofId, setPaymentProofId] = useState("");
